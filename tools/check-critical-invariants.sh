@@ -34,10 +34,18 @@ while IFS=$'\t' read -r invariant branch_case package test_name; do
       echo "Mapped test does not exist: ${package} ${test_name}" >&2
       exit 1
     fi
-    (
-      cd -- "${API_DIR}"
-      "${GO_COMMAND}" test -count=1 "${package}" -run "^${test_name}$"
-    )
+    # 跳过不等于通过：没配测试库时依赖 PostgreSQL 的用例会 t.Skip 并以 0 退出，
+    # 以前这样也记成 PASS，门禁数字好看却什么都没验证。现在看到 SKIP 就判失败。
+    if ! output=$(cd -- "${API_DIR}" && "${GO_COMMAND}" test -count=1 -v "${package}" -run "^${test_name}$" 2>&1); then
+      printf '%s\n' "${output}" >&2
+      exit 1
+    fi
+    if grep -q -- "--- SKIP: ${test_name}" <<<"${output}"; then
+      echo "Critical invariant test was skipped, not verified: ${package} ${test_name}" >&2
+      grep -- "SKIP\|Skip\|required" <<<"${output}" >&2 || true
+      exit 1
+    fi
+    tail -n 1 <<<"${output}"
     EXECUTED_TESTS[${key}]=passed
   fi
   PASSED_BRANCHES=$((PASSED_BRANCHES + 1))

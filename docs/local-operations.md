@@ -22,6 +22,16 @@
 
 构建完成后必须用 `tools/check-release-image.mjs check` 核验标签、必需/禁止资产、Go/Node 工具链与包管理器缺席、Compose 规范化配置和 acceptance 内部网络。正式原始报告只允许写入 `/tmp` 下 owner-only 隔离目录。
 
+## 关键不变量门禁
+
+`tools/check-critical-invariants.sh` 按 `tests/critical-invariants.tsv` 逐行跑映射的测试，每一行对应一条关键业务规则的一个分支。其中大部分用例依赖 PostgreSQL，必须先指向测试库再跑：
+
+```bash
+SBM_TEST_POSTGRES_CONFIG_FILE=<测试库配置 JSON> tools/check-critical-invariants.sh
+```
+
+**被跳过的用例判为失败。** 没配测试库时这些用例会 `t.Skip` 并以 0 退出，门禁早先把它们也记成通过，数字是满的，实际什么都没验证。现在看到 SKIP 就直接失败并指出是哪一条，CI 与本地同一口径。
+
 ## 文档与代码一致性门禁
 
 `tools/check-doc-consistency.mjs` 检查两类只会静静漂移的东西，随 `node --test tools/*.test.mjs` 在 CI 里跑：

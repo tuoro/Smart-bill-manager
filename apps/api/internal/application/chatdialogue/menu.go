@@ -38,6 +38,11 @@ func renderMenu(session *ports.ChatSession, review *ports.ReviewSnapshot, curren
 	}
 	builder.WriteString("随时可以：\n")
 	builder.WriteString("· 直接发支付截图或发票 —— 进识别队列\n")
+	if session == nil {
+		builder.WriteString("· 继续 —— 接着处理之前没处理完的单据\n")
+	} else {
+		builder.WriteString("· 取消 —— 放弃正在填的这一步，回到结果卡\n")
+	}
 	builder.WriteString("· 漏票 —— 最近哪几笔支付还没有发票\n")
 	builder.WriteString("· 待审核 —— 还有几份没确认")
 	return builder.String()
@@ -87,11 +92,15 @@ func (s Service) pendingReport(ctx context.Context, tenant domain.TenantContext)
 	if s.jobs == nil {
 		return replyUnavailableHere
 	}
-	status := domain.JobNeedsReview
-	items, err := s.jobs.ListJobs(ctx, tenant, &status)
-	if err != nil {
-		s.logger.Warn("chat pending report failed", "error", err)
-		return replyInternal
+	// 被校验挡住的也在等人：缺字段的截图最常见，不能从这张清单里消失。
+	var items []ports.JobSummary
+	for _, status := range []domain.JobStatus{domain.JobNeedsReview, domain.JobBlocked} {
+		listed, err := s.jobs.ListJobs(ctx, tenant, &status)
+		if err != nil {
+			s.logger.Warn("chat pending report failed", "error", err)
+			return replyInternal
+		}
+		items = append(items, listed...)
 	}
 	if len(items) == 0 {
 		return "没有待审核的单据。"
@@ -105,6 +114,6 @@ func (s Service) pendingReport(ctx context.Context, tenant domain.TenantContext)
 		}
 		builder.WriteString("· " + item.OriginalName + "\n")
 	}
-	builder.WriteString("最近一份可以直接发「确认」处理——重新发一次它的截图也行。")
+	builder.WriteString("回复「继续」在这里接着处理。")
 	return builder.String()
 }

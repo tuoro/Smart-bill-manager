@@ -3795,7 +3795,19 @@ input[type='radio'] {
   }
 }
 
-/* 钉钉收单：状态清单与操作行。 */
+/* 钉钉收单：机器人列表、状态清单与操作行。 */
+.connector-item + .connector-item {
+  border-top: 1px solid var(--border);
+}
+
+.connector-title {
+  margin: 0;
+  padding: 16px 20px 0;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
 .connector-status {
   display: grid;
   gap: 10px;

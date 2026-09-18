@@ -60,11 +60,25 @@ type ChatBindingCode struct {
 }
 
 type ChatIdentity struct {
-	Platform       string
+	Platform string
+	// CorpID 与 ExternalUserID 合起来才唯一：钉钉的 userid 只在同一企业内唯一。
+	// 空串表示存量绑定、企业未知，本人下一次发消息时补齐。
+	CorpID         string
 	ExternalUserID string
 	TenantID       string
 	UserID         string
 	Role           Role
+}
+
+// ChatAddress 是一个外部聊天账号的完整地址：认人、找会话、主动推送都用它。
+type ChatAddress struct {
+	Platform       string
+	CorpID         string
+	ExternalUserID string
+}
+
+func (i ChatIdentity) Address() ChatAddress {
+	return ChatAddress{Platform: i.Platform, CorpID: i.CorpID, ExternalUserID: i.ExternalUserID}
 }
 
 // 投递按该成员在租户里的真实角色鉴权，与网页上传同一套能力判定：只读成员

@@ -1180,7 +1180,7 @@ func newHTTPTestFixtureWithOwner(t *testing.T, withOwner bool) *httpTestFixture 
 	}
 	exportService := materialexports.NewService(store, objects, objects, system.IDGenerator{})
 	chatConnectorService := chatconnectors.NewService(
-		store, store, cipher, noopProbe{}, noopRuntime{}, system.Clock{},
+		store, store, cipher, noopProbe{}, noopRuntime{}, system.IDGenerator{}, system.Clock{}, logger,
 	)
 	mailSyncService := mailsync.NewService(
 		store, store, cipher, fakeMailbox{}, noopMailRuntime{}, emailService, system.IDGenerator{}, system.Clock{},
@@ -1500,5 +1500,5 @@ func (noopProbe) Probe(context.Context, string, string, string) error { return n
 
 type noopRuntime struct{}
 
-func (noopRuntime) Start(string, string, string, string) {}
-func (noopRuntime) Stop(string, string)                  {}
+func (noopRuntime) Start(domain.ChatConnector, string) {}
+func (noopRuntime) Stop(string)                        {}

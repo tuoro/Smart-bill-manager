@@ -148,6 +148,12 @@ func (f fixture) documentCount(t *testing.T) int {
 	return total
 }
 
+// address 是企业未知的聊天地址，与直接插入的存量绑定一致；按企业区分的行为
+// 另有专门的测试。
+func address(externalUserID string) domain.ChatAddress {
+	return domain.ChatAddress{Platform: domain.ChatPlatformDingTalk, ExternalUserID: externalUserID}
+}
+
 func message(externalUserID string) Message {
 	return Message{
 		Platform:       domain.ChatPlatformDingTalk,
@@ -357,10 +363,7 @@ func TestChatBindingCodeLinksTheIssuingMember(t *testing.T) {
 		t.Fatal("plaintext code was stored")
 	}
 
-	identity, err := f.service.RedeemBindingCode(
-		ctx,
-		domain.ChatPlatformDingTalk,
-		"ding-new",
+	identity, err := f.service.RedeemBindingCode(ctx, address("ding-new"),
 		issued.Code,
 		"",
 	)
@@ -389,15 +392,13 @@ func TestChatBindingCodeIsSingleUseAndExpires(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.service.RedeemBindingCode(
-		ctx, domain.ChatPlatformDingTalk, "ding-a", issued.Code,
+	if _, err := f.service.RedeemBindingCode(ctx, address("ding-a"), issued.Code,
 		"",
 	); err != nil {
 		t.Fatal(err)
 	}
 	// 用过就不能再用，哪怕换一个账号来兑。
-	if _, err := f.service.RedeemBindingCode(
-		ctx, domain.ChatPlatformDingTalk, "ding-b", issued.Code,
+	if _, err := f.service.RedeemBindingCode(ctx, address("ding-b"), issued.Code,
 		"",
 	); !errors.Is(err, domain.ErrInvalidInput) {
 		t.Fatalf("reuse error = %v", err)
@@ -417,15 +418,13 @@ func TestChatBindingCodeIsSingleUseAndExpires(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.service.RedeemBindingCode(
-		ctx, domain.ChatPlatformDingTalk, "ding-c", expired.Code,
+	if _, err := f.service.RedeemBindingCode(ctx, address("ding-c"), expired.Code,
 		"",
 	); !errors.Is(err, domain.ErrInvalidInput) {
 		t.Fatalf("expired error = %v", err)
 	}
 	// 乱猜的码同样只得到一句话，不区分「不存在」和「已用过」。
-	if _, err := f.service.RedeemBindingCode(
-		ctx, domain.ChatPlatformDingTalk, "ding-d", "not-a-real-code",
+	if _, err := f.service.RedeemBindingCode(ctx, address("ding-d"), "not-a-real-code",
 		"",
 	); !errors.Is(err, domain.ErrInvalidInput) {
 		t.Fatalf("unknown code error = %v", err)
@@ -447,8 +446,7 @@ func TestRebindingReplacesTheMembersPreviousAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.service.RedeemBindingCode(
-		ctx, domain.ChatPlatformDingTalk, "ding-old", first.Code,
+	if _, err := f.service.RedeemBindingCode(ctx, address("ding-old"), first.Code,
 		"",
 	); err != nil {
 		t.Fatal(err)
@@ -457,8 +455,7 @@ func TestRebindingReplacesTheMembersPreviousAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.service.RedeemBindingCode(
-		ctx, domain.ChatPlatformDingTalk, "ding-new", second.Code,
+	if _, err := f.service.RedeemBindingCode(ctx, address("ding-new"), second.Code,
 		"",
 	); err != nil {
 		t.Fatal(err)
@@ -502,8 +499,7 @@ func TestRedeemRefusesAnAccountBoundToAnotherMember(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.service.RedeemBindingCode(
-		ctx, domain.ChatPlatformDingTalk, "ding-shared", issued.Code,
+	if _, err := f.service.RedeemBindingCode(ctx, address("ding-shared"), issued.Code,
 		"",
 	); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("takeover error = %v", err)
@@ -518,8 +514,7 @@ func TestRedeemRefusesAnAccountBoundToAnotherMember(t *testing.T) {
 	if boundTo != memberID {
 		t.Fatalf("binding moved to %q", boundTo)
 	}
-	if _, err := f.service.RedeemBindingCode(
-		ctx, domain.ChatPlatformDingTalk, "ding-mine", issued.Code,
+	if _, err := f.service.RedeemBindingCode(ctx, address("ding-mine"), issued.Code,
 		"",
 	); err != nil {
 		t.Fatalf("code was consumed by the refused attempt: %v", err)
@@ -553,10 +548,75 @@ func TestTenantPinnedConnectionRejectsMembersOfOtherTenants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.service.RedeemBindingCode(ctx, domain.ChatPlatformDingTalk, "ding-new", issued.Code, "00000000-0000-4000-8000-00000000dead"); !errors.Is(err, ErrTenantMismatch) {
+	if _, err := f.service.RedeemBindingCode(ctx, address("ding-new"), issued.Code, "00000000-0000-4000-8000-00000000dead"); !errors.Is(err, ErrTenantMismatch) {
 		t.Fatalf("mismatch redeem = %v", err)
 	}
-	if _, err := f.service.RedeemBindingCode(ctx, domain.ChatPlatformDingTalk, "ding-new", issued.Code, f.owner.TenantID); err != nil {
+	if _, err := f.service.RedeemBindingCode(ctx, address("ding-new"), issued.Code, f.owner.TenantID); err != nil {
 		t.Fatalf("code was consumed by the refused attempt: %v", err)
+	}
+}
+
+// 钉钉 userid 只在企业内唯一。两家企业里各有一个叫 manager 的人，必须认成两个人，
+// 单据不能串到对方名下。
+func TestSameUserIDInTwoOrganizationsAreDifferentPeople(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	const memberID = "00000000-0000-4000-8000-000000000201"
+	f.addMember(t, memberID, "member@example.test", domain.RoleMember)
+	corpA := domain.ChatAddress{Platform: domain.ChatPlatformDingTalk, CorpID: "ding-corp-a", ExternalUserID: "manager"}
+	corpB := domain.ChatAddress{Platform: domain.ChatPlatformDingTalk, CorpID: "ding-corp-b", ExternalUserID: "manager"}
+
+	ownerCode, err := f.service.IssueBindingCode(ctx, domain.TenantContext{TenantID: f.owner.TenantID, UserID: f.owner.UserID, Role: domain.RoleOwner}, domain.ChatPlatformDingTalk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberCode, err := f.service.IssueBindingCode(ctx, domain.TenantContext{TenantID: f.owner.TenantID, UserID: memberID, Role: domain.RoleMember}, domain.ChatPlatformDingTalk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.RedeemBindingCode(ctx, corpA, ownerCode.Code, f.owner.TenantID); err != nil {
+		t.Fatal(err)
+	}
+	// 另一家企业的同名 userid 不会撞上「已绑定到其他成员」，而是各绑各的。
+	if _, err := f.service.RedeemBindingCode(ctx, corpB, memberCode.Code, f.owner.TenantID); err != nil {
+		t.Fatalf("second organization's user collided with the first: %v", err)
+	}
+	for address, want := range map[domain.ChatAddress]string{corpA: f.owner.UserID, corpB: memberID} {
+		identity, err := f.service.FindIdentity(ctx, address)
+		if err != nil || identity.UserID != want {
+			t.Fatalf("%s resolved to %q (%v), want %q", address.CorpID, identity.UserID, err, want)
+		}
+	}
+	// 第三家企业的同名 userid 没绑过，不能借前两个人的绑定投件。
+	stranger := message("manager")
+	stranger.CorpID = "ding-corp-c"
+	stranger.TenantID = f.owner.TenantID
+	if _, err := f.service.Receive(ctx, stranger); !errors.Is(err, domain.ErrChatSenderNotLinked) {
+		t.Fatalf("unbound organization delivered a file: %v", err)
+	}
+}
+
+// 企业未知的存量绑定不按「同一工作区」逐人认领：同一工作区后来接入的别家企业里
+// 同名 userid 的人发来消息，绝不能被认成原来的成员。存量绑定只由迁移前那个机器人
+// 学到企业时一次性补齐（见 chatconnectors 的测试）。
+func TestLegacyBindingIsNeverClaimedByAMessageAlone(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.link(t, "legacy-user")
+	for _, corp := range []string{"ding-corp-x", "ding-corp-y"} {
+		arrived := message("legacy-user")
+		arrived.CorpID = corp
+		arrived.TenantID = f.owner.TenantID
+		if _, err := f.service.Receive(ctx, arrived); !errors.Is(err, domain.ErrChatSenderNotLinked) {
+			t.Fatalf("a message from %s claimed the legacy binding: %v", corp, err)
+		}
+	}
+	var corp string
+	if err := f.store.DB().QueryRow(
+		`SELECT corp_id FROM chat_identities WHERE external_user_id = 'legacy-user'`).Scan(&corp); err != nil {
+		t.Fatal(err)
+	}
+	if corp != "" {
+		t.Fatalf("legacy binding corp = %q, want it left untouched", corp)
 	}
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Review } from '../../data/client'
 import {
   allocationEditors,
+  allowsManualEvidence,
   buildAssociationDecision,
   buildDuplicateResolutionDecision,
   buildRevisionRequest,
@@ -331,9 +332,13 @@ describe('review model', () => {
     expect(built.request?.fields.find((field) => field.path === 'merchant')).toMatchObject({
       manual_evidence: [{ page: 1, quote: '用户核对的原文' }],
     })
+    // AI 单据里原本缺失的字段可以用人工摘录补上（ADR-0041）：商户在这份识别结果里
+    // 本来就没有，所以同样的摘录在 AI 单据上也被接受。
     expect(
-      buildRevisionRequest({ ...review, entry_mode: 'ai' }, 'payment', fields).errors.merchant,
-    ).toBeTruthy()
+      buildRevisionRequest({ ...review, entry_mode: 'ai' }, 'payment', fields).request?.fields.find(
+        (field) => field.path === 'merchant',
+      ),
+    ).toMatchObject({ manual_evidence: [{ page: 1, quote: '用户核对的原文' }] })
     merchant.manualPage = 2
     expect(buildRevisionRequest(review, 'payment', fields).errors.merchant).toBeTruthy()
     merchant.presence = 'absent'
@@ -542,4 +547,17 @@ it('reads the source timezone being edited, not the stored one', () => {
   timezone.presence = 'present'
   timezone.textValue = 'Asia/Shanghai'
   expect(sourceTimezone(fields)).toBe('Asia/Shanghai')
+})
+
+describe('manual evidence on AI reviews', () => {
+  it('is offered only for fields the AI did not recognize', () => {
+    expect(allowsManualEvidence({ entry_mode: 'ai' }, { originalPresence: 'absent' })).toBe(true)
+    expect(allowsManualEvidence({ entry_mode: 'ai' }, { originalPresence: 'present' })).toBe(false)
+    expect(allowsManualEvidence({ entry_mode: 'manual' }, { originalPresence: 'present' })).toBe(
+      true,
+    )
+    expect(allowsManualEvidence({ entry_mode: 'ai' }, { originalPresence: 'present' }, true)).toBe(
+      true,
+    )
+  })
 })

@@ -23,9 +23,16 @@ func TestManualRevisionUsesExplicitAnnotationsWithoutInventingQuotes(t *testing.
 	if selected["merchant"][0].DocumentPageID != "page-two" || selected["merchant"][0].ID != "" {
 		t.Fatal("annotation invented an existing evidence identity")
 	}
+	// ADR-0041：AI 单据里原本缺失的字段（这里当前快照没有商户）可以用人工摘录补上。
 	current.OriginAiRunID = "actual-ai-run"
+	if _, _, err := revisionCandidates(current, input); err != nil {
+		t.Fatalf("AI review rejected manual evidence for a field it missed: %v", err)
+	}
+	// AI 已识别出、带着自己证据的字段仍然不许用手写摘录替换出处。
+	current.Fields = []ports.ReviewField{{Path: "merchant", ValueType: "string", Presence: "present",
+		Value: json.RawMessage(`"AI 识别的商户"`), Evidence: []ports.ReviewEvidence{{ID: "ai-evidence", Page: 1, DocumentPageID: "page-one", Quote: "AI 摘录"}}}}
 	if _, _, err := revisionCandidates(current, input); err == nil {
-		t.Fatal("AI review accepted manual-only input")
+		t.Fatal("AI review accepted manual evidence replacing an AI-recognized field")
 	}
 }
 

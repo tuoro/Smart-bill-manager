@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,15 +51,28 @@ func (f fakeFiles) DownloadMessageFile(_ context.Context, code string) ([]byte, 
 	return blob, nil
 }
 
+// 回复可能来自 Stream 的处理协程，所以加锁。
 type fakeReplier struct {
+	mu       sync.Mutex
 	replies  []string
 	webhooks []string
 }
 
 func (r *fakeReplier) SimpleReplyText(_ context.Context, webhook string, content []byte) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.replies = append(r.replies, string(content))
 	r.webhooks = append(r.webhooks, webhook)
 	return nil
+}
+
+func (r *fakeReplier) last() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.replies) == 0 {
+		return ""
+	}
+	return r.replies[len(r.replies)-1]
 }
 
 type fixture struct {
@@ -74,7 +88,7 @@ type fakeNotifier struct {
 	sent []string
 }
 
-func (n *fakeNotifier) Send(_ context.Context, _, _, _, text string) error {
+func (n *fakeNotifier) Send(_ context.Context, _ string, _ domain.ChatAddress, text string) error {
 	n.sent = append(n.sent, text)
 	return nil
 }
@@ -137,7 +151,7 @@ func (f fixture) documents(t *testing.T) int {
 func message(msgtype, staffID string, content map[string]any, text string) *chatbot.BotCallbackDataModel {
 	return &chatbot.BotCallbackDataModel{
 		MsgId: "msg-1", Msgtype: msgtype, SenderStaffId: staffID, SessionWebhook: "https://hook.example/s1",
-		Text: chatbot.BotCallbackDataTextModel{Content: text}, Content: content,
+		Text: chatbot.BotCallbackDataTextModel{Content: text}, Content: content, ConversationType: "1",
 	}
 }
 

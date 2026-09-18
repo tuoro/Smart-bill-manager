@@ -299,7 +299,10 @@ export function buildFieldPayload(
     const changed =
       field.originalPresence !== field.presence || !sameValue(field.originalValue, value)
     const manualEvidence = [] as NonNullable<RevisionRequest['fields'][number]['manual_evidence']>
-    if ((review.entry_mode === 'manual' || correction) && (field.manualQuote || field.manualPage)) {
+    if (
+      allowsManualEvidence(review, field, correction) &&
+      (field.manualQuote || field.manualPage)
+    ) {
       if (
         !field.manualQuote?.trim() ||
         !Number.isInteger(field.manualPage) ||
@@ -603,4 +606,15 @@ function fieldRequiresEvidence(field: EditableField): boolean {
 
 function sameValue(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right)
+}
+
+// 人工摘录（页码 + 票面原文）在三种情况下可用：人工录入的审核、确认后的纠错，以及
+// AI 识别的单据里原本缺失的字段（ADR-0041）。AI 已识别出、带着自己证据的字段只能
+// 引用原有证据，与后端同一口径。
+export function allowsManualEvidence(
+  review: Pick<Review, 'entry_mode'>,
+  field: Pick<EditableField, 'originalPresence'>,
+  correction = false,
+): boolean {
+  return review.entry_mode === 'manual' || correction || field.originalPresence !== 'present'
 }

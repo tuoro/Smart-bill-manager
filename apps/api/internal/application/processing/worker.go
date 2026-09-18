@@ -260,6 +260,9 @@ func (w *Worker) ProcessOne(parent context.Context, job ports.LeasedJob) error {
 			if attempt == 0 && callError.Retryable && ctx.Err() == nil {
 				continue
 			}
+			// 模型超时、限流、服务出错、输出不合规——这是最常见的失败，同样要告诉
+			// 投件人。只在成功与 failJob 两处通知，会让它一句话都收不到。
+			w.notifyFinished(ctx, job)
 			return nil
 		}
 		if err := w.completeSuccessfulRun(ctx, job.TenantID, runID, result); err != nil {

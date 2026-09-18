@@ -148,14 +148,19 @@ func fieldLabel(path string) string {
 
 // renderCard 是识别完推给用户的那张结果卡，也是每次改完字段、判完重复后回到的
 // 那一屏。编号固定，用户回编号就能改对应字段。
-func renderCard(review ports.ReviewSnapshot, documentName string, current plan, interrupted string) string {
+func renderCard(review ports.ReviewSnapshot, documentName string, current plan) string {
 	var builder strings.Builder
-	if interrupted != "" {
-		builder.WriteString("上一份 " + interrupted + " 未确认，已留在网页待审核。\n\n")
-	}
 	builder.WriteString(documentName + " 识别结果（" + documentTypeLabel(review.DocumentType) + "）：\n")
 	for index, field := range visibleFields(review) {
 		builder.WriteString(fmt.Sprintf("%d. %s  %s\n", index+1, fieldLabel(field.Path), formatFieldValue(field, review)))
+	}
+	// 被校验挡住的单据先说清挡在哪、怎么补，其余的判断等补齐之后再说。
+	if review.Status == domain.ClaimBlocked {
+		if issues := blockingIssues(review); len(issues) > 0 {
+			builder.WriteString("\n还不能保存：\n" + strings.Join(issues, "\n"))
+			builder.WriteString("\n回复编号补上缺的字段；回复「作废」丢弃。")
+			return builder.String()
+		}
 	}
 	pending := make([]string, 0, 2)
 	if len(review.DuplicateCandidates) > 0 && len(current.Duplicates) != len(review.DuplicateCandidates) {
@@ -244,4 +249,36 @@ func renderCandidateChoices(review ports.ReviewSnapshot) string {
 
 func jsonNumber(raw json.RawMessage, target *int64) bool {
 	return json.Unmarshal(raw, target) == nil
+}
+
+// blockingIssues 把挡住保存的校验结论翻成一行一句，能对上字段的带上字段名和编号。
+func blockingIssues(review ports.ReviewSnapshot) []string {
+	pathByClaim := make(map[string]string, len(review.Fields))
+	for _, field := range review.Fields {
+		pathByClaim[field.ID] = field.Path
+	}
+	number := map[string]int{}
+	for index, field := range visibleFields(review) {
+		number[field.Path] = index + 1
+	}
+	lines := make([]string, 0, len(review.Validations))
+	seen := map[string]bool{}
+	for _, validation := range review.Validations {
+		if validation.Status != "blocked" && validation.Status != "error" {
+			continue
+		}
+		line := "· " + validation.SafeMessage
+		if path, ok := pathByClaim[validation.FieldClaimID]; ok && path != "" {
+			label := fieldLabel(path)
+			if n, ok := number[path]; ok {
+				label = fmt.Sprintf("%d. %s", n, label)
+			}
+			line = "· " + label + "：" + validation.SafeMessage
+		}
+		if !seen[line] {
+			seen[line] = true
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }

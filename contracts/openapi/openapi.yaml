@@ -383,32 +383,34 @@ paths:
               schema: { $ref: "#/components/schemas/ChatBindingCode" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { description: 会话失效 }
-  /chat-connectors/{platform}:
-    parameters:
-      - name: platform
-        in: path
-        required: true
-        schema: { $ref: "#/components/schemas/ChatPlatform" }
+  /chat-connectors:
     get:
-      operationId: getChatConnector
-      tags: [chat-connectors]
-      description: 当前工作区在该平台上的机器人凭据状态。密钥永不回显，只说有没有。
-      responses:
-        "200":
-          description: 凭据状态
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ChatConnector" }
-        "401": { description: 会话失效 }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { description: 尚未配置 }
-    put:
-      operationId: saveChatConnector
+      operationId: listChatConnectors
       tags: [chat-connectors]
       description: >-
-        保存或替换凭据。保存即重置：检测回到 pending、启用清零、正在运行的连接停掉
-        ——新凭据没验过就不该有连接在用它。AppSecret 用主密钥加密落库。
-        app_secret 留空表示沿用已保存的那把（只改 AppKey 时用），从未保存过时不可留空。
+        当前工作区接入的全部机器人应用。一个工作区可以接多个——多家企业各用自己的
+        钉钉时各配一个。密钥永不回显，只说有没有。
+      responses:
+        "200":
+          description: 机器人列表，按创建时间排列
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/ChatConnector" }
+        "401": { description: 会话失效 }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      operationId: createChatConnector
+      tags: [chat-connectors]
+      description: >-
+        新增一个机器人应用。新凭据从 pending 开始，检测通过才能启用。AppSecret 用主密钥
+        加密落库。同一个 AppKey 全局只能配置一次。
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
       requestBody:
@@ -418,8 +420,57 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [app_key, app_secret]
+              required: [platform, display_name, app_key, app_secret]
               properties:
+                platform: { $ref: "#/components/schemas/ChatPlatform" }
+                display_name: { type: string, maxLength: 100 }
+                app_key: { type: string, minLength: 1, maxLength: 200 }
+                app_secret: { type: string, minLength: 1, maxLength: 512 }
+      responses:
+        "201":
+          description: 已新增，待检测
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatConnector" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { description: 会话失效 }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: 这个 AppKey 已经被使用 }
+  /chat-connectors/{connector_id}:
+    parameters:
+      - $ref: "#/components/parameters/ChatConnectorId"
+    get:
+      operationId: getChatConnector
+      tags: [chat-connectors]
+      description: 一个机器人应用的凭据状态。密钥永不回显，只说有没有。
+      responses:
+        "200":
+          description: 凭据状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatConnector" }
+        "401": { description: 会话失效 }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      operationId: updateChatConnector
+      tags: [chat-connectors]
+      description: >-
+        修改名称或凭据。保存即重置：检测回到 pending、启用清零、正在运行的连接停掉
+        ——新凭据没验过就不该有连接在用它。app_secret 留空表示沿用已保存的那把；
+        换了 AppKey 等于换了应用，已学到的企业随之清空。
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [display_name, app_key, app_secret]
+              properties:
+                display_name: { type: string, maxLength: 100 }
                 app_key: { type: string, minLength: 1, maxLength: 200 }
                 app_secret: { type: string, maxLength: 512 }
       responses:
@@ -431,11 +482,12 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { description: 会话失效 }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "409": { description: 该 AppKey 已被另一个工作区使用 }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: 这个 AppKey 已经被使用，或凭据刚被他人修改 }
     delete:
       operationId: deleteChatConnector
       tags: [chat-connectors]
-      description: 移除整条凭据：连接停掉、密文一并删除，页面回到「尚未配置」。已绑定的成员不受影响，重新配置后即可继续投递。
+      description: 移除这个机器人应用：连接停掉、密文一并删除。已绑定的成员不受影响。
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
       responses:
@@ -444,16 +496,15 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
-  /chat-connectors/{platform}/detect:
+  /chat-connectors/{connector_id}/detect:
     parameters:
-      - name: platform
-        in: path
-        required: true
-        schema: { $ref: "#/components/schemas/ChatPlatform" }
+      - $ref: "#/components/parameters/ChatConnectorId"
     post:
       operationId: detectChatConnector
       tags: [chat-connectors]
-      description: 用凭据向平台换一次 access token 验证有效性；不建立长连接，可反复执行。成败都记录。
+      description: >-
+        用凭据向平台换一次 access token 验证有效性；不建立长连接，可反复执行。成败都记录。
+        保存的密文用当前主密钥解不开时也记为失败并说明原因。
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
       responses:
@@ -464,13 +515,10 @@ paths:
               schema: { $ref: "#/components/schemas/ChatConnector" }
         "401": { description: 会话失效 }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { description: 尚未配置 }
-  /chat-connectors/{platform}/activate:
+        "404": { $ref: "#/components/responses/NotFound" }
+  /chat-connectors/{connector_id}/activate:
     parameters:
-      - name: platform
-        in: path
-        required: true
-        schema: { $ref: "#/components/schemas/ChatPlatform" }
+      - $ref: "#/components/parameters/ChatConnectorId"
     post:
       operationId: activateChatConnector
       tags: [chat-connectors]
@@ -485,18 +533,15 @@ paths:
               schema: { $ref: "#/components/schemas/ChatConnector" }
         "401": { description: 会话失效 }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { description: 尚未配置 }
-        "409": { description: 凭据未通过检测 }
-  /chat-connectors/{platform}/deactivate:
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: 凭据未通过检测，或保存的密文无法解密 }
+  /chat-connectors/{connector_id}/deactivate:
     parameters:
-      - name: platform
-        in: path
-        required: true
-        schema: { $ref: "#/components/schemas/ChatPlatform" }
+      - $ref: "#/components/parameters/ChatConnectorId"
     post:
       operationId: deactivateChatConnector
       tags: [chat-connectors]
-      description: 停用并断开长连接。凭据保留，可再次启用。
+      description: 停用并断开长连接，之后不会再自动重连。凭据保留，可再次启用。
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
       responses:
@@ -507,7 +552,7 @@ paths:
               schema: { $ref: "#/components/schemas/ChatConnector" }
         "401": { description: 会话失效 }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { description: 尚未配置 }
+        "404": { $ref: "#/components/responses/NotFound" }
   /facts/{fact_type}/{fact_id}/correction:
     parameters:
       - $ref: "#/components/parameters/CorrectionFactType"
@@ -2165,6 +2210,11 @@ components:
         type: string
         minLength: 8
         maxLength: 128
+    ChatConnectorId:
+      name: connector_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     DocumentId:
       name: document_id
       in: path
@@ -3051,9 +3101,16 @@ components:
     ChatConnector:
       type: object
       additionalProperties: false
-      required: [platform, app_key, has_secret, detection_status, detection_message, active, version, updated_at]
+      required: [id, platform, display_name, corp_id, app_key, has_secret, detection_status, detection_message, active, version, updated_at]
       properties:
+        id: { type: string, format: uuid }
         platform: { $ref: "#/components/schemas/ChatPlatform" }
+        display_name:
+          type: string
+          description: 管理员给这个机器人起的名字，用来分清是哪家企业的；可以为空。
+        corp_id:
+          type: string
+          description: 这个应用所属的企业，收到第一条消息时自动识别；此前为空。
         app_key: { type: string }
         has_secret:
           type: boolean

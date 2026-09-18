@@ -22,14 +22,18 @@ const (
 	replyInvalidCode    = "绑定码无效或已失效，请在网页「账号与密码」重新生成。"
 	replyNotLinked      = "还没绑定账号。请先在网页「账号与密码」生成绑定码并发给我。"
 	replyForbidden      = "你的账号没有投递单据的权限。"
-	replyDuplicate      = "这份文件之前已收过，不再重复识别。若那一份已作废或想重来，请在网页收件箱删除它再重发。"
+	replyDuplicate      = "这份文件之前已收过，不再重复识别。还没处理完的话，回复「继续」接着处理。"
 	replyUnsupportedMsg = "目前只支持发送图片、PDF，或回复绑定码。"
 	replyBadContent     = "这个文件不是图片或 PDF，无法识别。"
 	replyTooLarge       = "文件超过 20 MiB，无法接收。"
 	replyDownloadFailed = "文件下载失败，请重新发送。"
 	replyInternal       = "系统暂时无法处理，请稍后重试。"
 	replyWrongTenant    = "你的账号绑定在另一个工作区，请使用那个工作区的机器人。"
+	replyGroupChat      = "请在和我的单聊里发单据或回复，群里不处理。"
 )
+
+// 钉钉会话类型：1 是单聊，2 是群聊。
+const conversationTypeSingle = "1"
 
 // Downloader 与 Replier 是处理器的两条网络边，抽成接口是为了让处理逻辑不依赖
 // 真实钉钉就能测：分派、身份、去重、回复文案都在这一层。
@@ -50,16 +54,29 @@ type Handler struct {
 	files  Downloader
 	reply  Replier
 	logger *slog.Logger
+	// learnCorp 在见到回调里的机器人企业时调用，由 Manager 负责只记一次。
+	learnCorp func(corpID string)
 }
 
 func NewHandler(tenantID string, intake chatintake.Service, texts TextHandler, files Downloader, reply Replier, logger *slog.Logger) *Handler {
 	return &Handler{tenantID: tenantID, intake: intake, texts: texts, files: files, reply: reply, logger: logger}
 }
 
+func (h *Handler) withCorpLearner(learn func(corpID string)) *Handler {
+	h.learnCorp = learn
+	return h
+}
+
 // Handle 是 SDK 回调。无论结果如何都返回成功 ack：处理失败要靠回复告诉用户，
 // 而不是让钉钉重投——重投只会让同一份文件再撞一次去重。
 func (h *Handler) Handle(ctx context.Context, data *chatbot.BotCallbackDataModel) ([]byte, error) {
-	reply := h.respond(ctx, data)
+	reply := replyGroupChat
+	// 只在单聊里办事。群里的回复全群可见：「漏票」「待审核」会把商户和金额念给
+	// 所有人听，识别结果却推到单聊，同一份单据的对话被拆成两半；未绑定的人随口
+	// 一句话还会被当成绑定码去兑换。群里一律只回这一句，不碰任何数据。
+	if data.ConversationType == conversationTypeSingle {
+		reply = h.respond(ctx, data)
+	}
 	if reply != "" {
 		if err := h.reply.SimpleReplyText(ctx, data.SessionWebhook, []byte(reply)); err != nil {
 			h.logger.Warn("dingtalk reply failed", "msg_id", data.MsgId, "error", err)
@@ -68,13 +85,17 @@ func (h *Handler) Handle(ctx context.Context, data *chatbot.BotCallbackDataModel
 	return nil, nil
 }
 
-// 发送者标识用 senderStaffId：它是企业内稳定的 userid，也是主动发消息接口
-// 认的那个；senderId 是会话级的不透明串，换个会话就变。
+// 发送者标识用「企业 + senderStaffId」：senderStaffId 是企业内稳定的 userid，
+// 也是主动发消息接口认的那个，但它只在同一企业内唯一，必须带上企业才不会和
+// 另一家企业的人撞在一起。senderId 是会话级的不透明串，换个会话就变，不用。
 func (h *Handler) respond(ctx context.Context, data *chatbot.BotCallbackDataModel) string {
-	sender := strings.TrimSpace(data.SenderStaffId)
+	if corp := strings.TrimSpace(data.ChatbotCorpId); corp != "" && h.learnCorp != nil {
+		h.learnCorp(corp)
+	}
+	sender := senderAddress(data)
 	switch data.Msgtype {
 	case "text":
-		return h.texts.Handle(ctx, domain.ChatPlatformDingTalk, sender, data.Text.Content, h.tenantID)
+		return h.texts.Handle(ctx, sender, data.Text.Content, h.tenantID)
 	case "file":
 		content := contentMap(data.Content)
 		name := strings.TrimSpace(stringField(content, "fileName"))
@@ -90,7 +111,20 @@ func (h *Handler) respond(ctx context.Context, data *chatbot.BotCallbackDataMode
 	}
 }
 
-func (h *Handler) handleFile(ctx context.Context, sender, downloadCode, name string) string {
+// 单聊里发送者与机器人同属一个企业；个别回调不带发送者企业时退回机器人的企业。
+func senderAddress(data *chatbot.BotCallbackDataModel) domain.ChatAddress {
+	corp := strings.TrimSpace(data.SenderCorpId)
+	if corp == "" {
+		corp = strings.TrimSpace(data.ChatbotCorpId)
+	}
+	return domain.ChatAddress{
+		Platform:       domain.ChatPlatformDingTalk,
+		CorpID:         corp,
+		ExternalUserID: strings.TrimSpace(data.SenderStaffId),
+	}
+}
+
+func (h *Handler) handleFile(ctx context.Context, sender domain.ChatAddress, downloadCode, name string) string {
 	if downloadCode == "" {
 		return replyDownloadFailed
 	}
@@ -111,8 +145,9 @@ func (h *Handler) handleFile(ctx context.Context, sender, downloadCode, name str
 	// 既有校验拒掉，不在这里替它圆场。
 	name = ensureExtension(name, mime)
 	_, err = h.intake.Receive(ctx, chatintake.Message{
-		Platform:       domain.ChatPlatformDingTalk,
-		ExternalUserID: sender,
+		Platform:       sender.Platform,
+		CorpID:         sender.CorpID,
+		ExternalUserID: sender.ExternalUserID,
 		FileName:       name,
 		MIME:           mime,
 		Source:         bytes.NewReader(content),

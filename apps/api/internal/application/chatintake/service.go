@@ -20,7 +20,9 @@ import (
 // Message 是通道无关的投递事件。文件内容用流传入，避免连接器先把整份文件读进
 // 内存——大小与类型边界仍由 UploadService 统一判定，这里不复制一份规则。
 type Message struct {
-	Platform       string
+	Platform string
+	// CorpID 与 ExternalUserID 合起来才能唯一认人：钉钉 userid 只在企业内唯一。
+	CorpID         string
 	ExternalUserID string
 	FileName       string
 	MIME           string
@@ -112,12 +114,13 @@ func (s Service) IssueBindingCode(
 // expectedTenantID 非空时，码所属的租户必须与之一致；不一致整笔回滚，码不消耗。
 func (s Service) RedeemBindingCode(
 	ctx context.Context,
-	platform, externalUserID, code, expectedTenantID string,
+	address domain.ChatAddress,
+	code, expectedTenantID string,
 ) (domain.ChatIdentity, error) {
-	if !domain.ValidChatPlatform(platform) {
+	if !domain.ValidChatPlatform(address.Platform) {
 		return domain.ChatIdentity{}, fmt.Errorf("%w: unsupported platform", domain.ErrInvalidInput)
 	}
-	if externalUserID == "" || code == "" {
+	if address.ExternalUserID == "" || code == "" {
 		return domain.ChatIdentity{}, domain.InvalidChatBindingCode()
 	}
 	var identity domain.ChatIdentity
@@ -125,9 +128,8 @@ func (s Service) RedeemBindingCode(
 		var redeemErr error
 		identity, redeemErr = transaction.RedeemChatBindingCode(
 			ctx,
-			platform,
+			address,
 			s.tokens.Hash(code),
-			externalUserID,
 			s.clock.Now(),
 		)
 		if redeemErr != nil {
@@ -160,10 +162,9 @@ func (s Service) Receive(ctx context.Context, message Message) (Result, error) {
 	var identity domain.ChatIdentity
 	err := s.tx.WithinReadCommittedTransaction(ctx, func(transaction ports.Transaction) error {
 		var findErr error
-		identity, findErr = transaction.FindChatIdentity(
+		identity, findErr = transaction.ResolveChatIdentity(
 			ctx,
-			message.Platform,
-			message.ExternalUserID,
+			domain.ChatAddress{Platform: message.Platform, CorpID: message.CorpID, ExternalUserID: message.ExternalUserID},
 		)
 		return findErr
 	})
@@ -191,16 +192,16 @@ func (s Service) Receive(ctx context.Context, message Message) (Result, error) {
 	}, nil
 }
 
-// FindIdentity 回答「这个外部账号绑过没有」。只读，不做任何权限判断——调用方
-// 拿它区分「没绑定」和「绑定了但现在没事可做」这两种截然不同的提示。
-func (s Service) FindIdentity(ctx context.Context, platform, externalUserID string) (domain.ChatIdentity, error) {
-	if !domain.ValidChatPlatform(platform) || externalUserID == "" {
+// FindIdentity 回答「这个外部账号绑过没有」，不做任何权限判断——调用方拿它区分
+// 「没绑定」和「绑定了但现在没事可做」这两种截然不同的提示。
+func (s Service) FindIdentity(ctx context.Context, address domain.ChatAddress) (domain.ChatIdentity, error) {
+	if !domain.ValidChatPlatform(address.Platform) || address.ExternalUserID == "" {
 		return domain.ChatIdentity{}, domain.ErrChatSenderNotLinked
 	}
 	var identity domain.ChatIdentity
 	err := s.tx.WithinReadCommittedTransaction(ctx, func(transaction ports.Transaction) error {
 		var findErr error
-		identity, findErr = transaction.FindChatIdentity(ctx, platform, externalUserID)
+		identity, findErr = transaction.ResolveChatIdentity(ctx, address)
 		return findErr
 	})
 	if err != nil {

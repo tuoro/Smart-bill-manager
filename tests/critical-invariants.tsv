@@ -245,19 +245,42 @@ chat-binding-code-single-use	绑定码一次性、有期限、猜错与用过同
 chat-binding-http-boundary	绑定码端点要求会话与 CSRF；不受支持平台在入口拒绝；只返回与解除本人绑定，无绑定时解绑为 404	./internal/transport/httpapi	TestChatBindingEndpointsRequireSessionCSRFAndOwnScope
 insight-incomplete-gap-filter	incomplete 同时命中未分配与部分分配、排除已配齐，且缺口合计把两者都算入	./internal/domain	TestIncompleteFilterMatchesUnallocatedAndPartialButNotFull
 dingtalk-connector-translation-only	连接器只翻译不判断：未绑定发送者的文件被拒且零写入；文本按绑定码兑换；文件按字节探测类型且来源记为 dingtalk_message；重投报已收过；不支持的消息类型与下载失败各有明确回复	./internal/adapters/dingtalk	TestHandlerBindsThenAcceptsFilesAndReplies
-chat-connector-lifecycle	保存即重置检测与启用并停掉连接；未检测通过不能启用；同一 AppKey 不能被两个工作区各认一次；启动只拉起已启用的连接	./internal/application/chatconnectors	TestSavingNewCredentialsResetsDetectionAndStopsTheConnection
+chat-connector-lifecycle	换凭据即重置检测与启用并停掉该机器人的连接；未检测通过不能启用；同一 AppKey 全局只能配置一次	./internal/application/chatconnectors	TestUpdatingCredentialsResetsDetectionAndStopsTheConnection
 chat-intake-tenant-pin	连接归属的工作区与发送者绑定的工作区不一致时，投递与兑换都在写入前拒绝，且不落成「未绑定」、码不消耗	./internal/application/chatintake	TestTenantPinnedConnectionRejectsMembersOfOtherTenants
 provider-edit-resets-capability	编辑连接参数后库里的配置必须回到待检测、停用、版本递增；留空密钥沿用旧密钥而不是清空；跨工作区 404	./internal/transport/httpapi	TestProviderUpdateResetsDetectionKeepsKeyAndIsTenantScoped
 email-source-ownership-and-connector	邮箱按成员归属：别人看不到、动不了；密码错检测失败且不能启用；换密码重置；同步把附件送进识别队列且游标不重复；软删除后列表消失、单据保留、可重新登记	./internal/transport/httpapi	TestEmailSourceConnectorLifecycleAndOwnership
 imap-incremental-cursor	首次接入只回溯 30 天，之后按 UID 增量；处理失败时游标停在失败之前；一轮受 limit 限制	./internal/adapters/imap	TestFetchNewLooksBackThenContinuesByUID
 trip-link-attribution	已确认关联的支付与发票互相跟随行程归属；关联指向不同行程即冲突留人工；「保持无归属」优先且恢复自动后重新跟随；解除关联不影响无关单据	./internal/application/reviews	TestLinkedPaymentAndInvoiceFollowEachOthersTrip
 trip-link-drift-reconcile	规则上线前写下的归属在启动时用同一套规则对齐；已一致时不写入；人工「保持无归属」不被回填带走	./internal/application/reviews	TestStartupReconcilesTripLinkDriftLeftByEarlierVersions
-chat-connector-secret-reuse-and-delete	只改 AppKey 时 AppSecret 可留空并沿用已存的那把（沿用后仍能检测通过）；从未存过则拒绝留空；删除移除整条凭据含密文，重复删除为 404	./internal/application/chatconnectors	TestSaveKeepsStoredSecretAndDeleteRemovesConnector
+chat-connector-secret-reuse-and-delete	只改名称或 AppKey 时 AppSecret 可留空并沿用已存的那把（探测拿到的仍是原密钥）；删除移除整条凭据含密文，重复删除为 404	./internal/application/chatconnectors	TestUpdateKeepsStoredSecretAndDeleteRemovesConnector
 dingtalk-synthesized-filename	图片消息合成的文件名必须是文件名安全的（MsgId 含斜杠时不能被 filepath.Base 截成残片），且同一条消息重投得到同一个名字	./internal/adapters/dingtalk	TestSynthesizedPictureNameSurvivesUploadNormalization
 chat-receipt-confirm-lifecycle	钉钉投件识别完推回执并开会话；回「确认」入账一次、会话关闭、再确认不重复入账；「作废」不生成记录；看不懂的回复不做决定	./internal/application/chatdialogue	TestReceiptThenConfirmCreatesFactAndClosesSession
-chat-session-interrupt-and-timeout	一人同时只有一条进行中，新单据打断旧的并说明去向；20 分钟只提醒一次，30 分钟结束会话且单据仍留在网页待审核	./internal/application/chatdialogue	TestSweepRemindsOnceThenExpires
+chat-session-interrupt-and-timeout	闲置 20 分钟只提醒一次，闲置 30 分钟结束会话且单据仍留在网页待审核，超时消息告诉人可回「继续」	./internal/application/chatdialogue	TestSweepRemindsOnceThenExpires
 duplicate-targets-exclude-discarded	被取消/驳回/识别失败的单据不再充当视觉重复的对照物：用户已明确丢弃或它从未成为记录，不该挡住重新上传同一张票	./internal/adapters/postgresql	TestDiscardedDocumentsAreNotVisualDuplicateTargets
 reject-discards-original	驳回即丢弃原件：作废后同一份文件可以重新投递，不被字节级去重永远挡住；按审核能力授权而不是删除能力	./internal/application/chatdialogue	TestDiscardRejectsAndRemovesOriginalSoTheFileCanComeBack
 chat-field-edit-by-number	回编号改字段：走与网页同一条修订用例，金额与时间只接受固定写法，写错当场说明；改完回到同一张卡且编号不变	./internal/application/chatdialogue	TestEditFieldByNumberThenConfirm
 chat-duplicate-and-allocation	疑似重复逐笔判断（判同一笔即作废）、关联候选可挑可拒；未判完不允许确认	./internal/application/chatdialogue	TestResolveDuplicateThenConfirm
 chat-menu-and-queries	菜单按当前状态给出能做的事；漏票与待审核两项查询走与网页同一套用例、不改变会话状态	./internal/application/chatdialogue	TestMenuAndQueries
+chat-stream-stop-is-final	停用、删除或换凭据后连接真的断开且不再重连：不会有旧连接带着旧处理器复活、继续收单或抢走消息	./internal/adapters/dingtalk	TestStreamStopsForGoodWhenItsContextEnds
+chat-group-chat-refused	群聊消息只回一句「请在单聊里用」，不进入对话与收件，不兑换绑定码，不把商户与金额回给全群	./internal/adapters/dingtalk	TestGroupChatMessagesGetOnlyTheRedirectReply
+chat-identity-per-organization	认人按「企业 + userid」：两家企业的同名 userid 各绑各的，不撞「已绑定到他人」；未绑定企业的同名 userid 不能借别人的绑定投件	./internal/application/chatintake	TestSameUserIDInTwoOrganizationsAreDifferentPeople
+chat-connectors-per-workspace	一个工作区可以并列运行多个机器人，各自起停互不影响；别的工作区看不到也动不了	./internal/application/chatconnectors	TestOneWorkspaceCanRunSeveralRobots
+chat-connector-startup-isolation	启动时某个机器人的密文解不开只跳过它并标为检测失败、说明原因，其余照常启动，服务不因此起不来	./internal/application/chatconnectors	TestStartActiveSkipsUnreadableConnectorsAndStartsTheRest
+chat-queue-not-preempt	对话进行中又识别完的单据排队并告知，不抢占当前这份；对着当前这份的「确认」只存当前这份，处理完排着的接着推出	./internal/application/chatdialogue	TestSecondDocumentQueuesBehindTheOneInProgress
+chat-confirm-seen-version	「确认」只作用于用户在聊天里看过的那一版：单据在别处被改过时先把新的一版摆出来重看，不把用户没见过的值存成正式记录	./internal/application/chatdialogue	TestConfirmOnlyAppliesToTheVersionTheUserSaw
+chat-substep-exit	每个子步骤都有退路：误回的「确认」等命令词不会被当成字段值写进记录，「菜单」照常可用，「取消」回到结果卡且不改任何东西	./internal/application/chatdialogue	TestEveryStepHasAWayOut
+chat-fill-missing-field	AI 没识别出的字段可在聊天里补：值 + 票面原文作人工摘录，走同一修订用例，解除阻断后才能确认	./internal/application/chatdialogue	TestFillAFieldTheAIMissedWithAQuoteFromTheOriginal
+ai-missing-field-manual-evidence	AI 单据只有原本缺失的字段接受人工摘录；AI 已识别出、带着自己证据的字段不许用手写摘录替换出处（ADR-0041）	./internal/application/reviews	TestAIReviewAcceptsManualEvidenceOnlyForFieldsTheAIMissed
+chat-failure-receipt	模型调用最终失败也要通知投件人：失败回执说明原因并指向网页「重试」，不开会话	./internal/application/chatdialogue	TestFailedRecognitionTellsTheSenderWhereToRetry
+worker-notifies-provider-failure	模型调用最终失败时 Worker 触发完成通知，恰好一次	./internal/application/processing	TestWorkerMarksNonRetryableProviderFailure
+chat-web-decision-ends-chat	单据已在网页上处理完时，聊天里的下一句不再作用于它，会话收掉且不重复入账	./internal/application/chatdialogue	TestDocumentHandledOnTheWebEndsTheChat
+chat-suspended-member	被停用的成员即使手上还有一份在谈，也不能在聊天里确认或生成任何记录	./internal/application/chatdialogue	TestSuspendedMemberCannotActInChat
+chat-legacy-binding-not-claimable	企业未知的存量绑定不会因为一条消息被逐人认领：同一工作区别家企业里同名 userid 的人发来消息，得到的是「未绑定」，存量绑定原样不动	./internal/application/chatintake	TestLegacyBindingIsNeverClaimedByAMessageAlone
+chat-legacy-binding-adoption	只有迁移前那个机器人学到企业时，才把本工作区的存量绑定一次性补成这家企业并撤销标记；后来接入的机器人与换过 AppKey 的迟到回调都不碰存量绑定	./internal/application/chatconnectors	TestOnlyThePreMigrationRobotAdoptsLegacyBindings
+chat-push-never-borrows-robot	主动推送只走收件人所在企业的机器人；企业未知的存量收件人只走迁移前那个机器人；找不到就不发，绝不借用别家企业的机器人	./internal/adapters/dingtalk	TestPickNeverLendsAnotherOrganizationsRobot
+chat-push-delivery-reported	平台以 200 返回但把收件人列进未送达或限流名单时，推送判为失败，调用方不据此建会话	./internal/adapters/dingtalk	TestSendTextReportsRecipientsThePlatformDidNotDeliverTo
+chat-advance-push-before-session	推进到下一份时推送失败：回执仍经回复送达，不为下一份建会话，下一句「确认」不会作用在未送达的卡片上	./internal/application/chatdialogue	TestAdvanceDoesNotOpenTheNextCardWhenItCannotBeDelivered
+chat-no-half-decided-plan	多选候选后一笔没分就「够了」被拦下，「取消」连同关联决定一起撤掉，不留下确认必被拒绝的半截计划	./internal/application/chatdialogue	TestAbandoningAMultiCandidateChoiceLeavesNothingHalfDecided
+chat-command-words-not-values	子步骤里「继续」「处理」「保存」等命令词只提示，绝不写进字段值或票面原文	./internal/application/chatdialogue	TestCommandWordsAreNeverTakenAsFieldValues
+chat-connector-detect-active	已启用的机器人检测失败时一并停用并记下原因，不因表约束报 500	./internal/application/chatconnectors	TestFailedDetectionOnAnActiveRobotDeactivatesIt
+chat-stream-server-disconnect	服务端要求断开时立即重连，不计入退避	./internal/adapters/dingtalk	TestServerRequestedDisconnectReconnectsWithoutBackoff

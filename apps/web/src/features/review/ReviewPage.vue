@@ -27,6 +27,7 @@ import {
 import {
   allocationEditors,
   buildAssociationDecision,
+  allowsManualEvidence,
   buildDuplicateResolutionDecision,
   buildRevisionRequest,
   duplicateReasonLabel,
@@ -1135,7 +1136,7 @@ watch(
                     {{ fieldErrors[field.path] }}
                   </p>
                   <fieldset
-                    v-if="review.entry_mode === 'manual' && field.presence === 'present'"
+                    v-if="allowsManualEvidence(review, field) && field.presence === 'present'"
                     class="page-stack manual-evidence-group"
                   >
                     <legend>人工标注原件来源</legend>

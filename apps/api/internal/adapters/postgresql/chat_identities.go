@@ -13,19 +13,21 @@ import (
 // 关联 memberships 并要求 status = 'active'：成员被停用或移出租户后，映射行
 // 可能还在，但他不该再能通过聊天往账目里投单据。把这个条件放在查询里而不是
 // 调用方，避免第二处实现漏掉。
-func (t transaction) FindChatIdentity(
-	ctx context.Context,
-	platform, externalUserID string,
-) (domain.ChatIdentity, error) {
-	identity := domain.ChatIdentity{Platform: platform, ExternalUserID: externalUserID}
+func (t transaction) ResolveChatIdentity(ctx context.Context, address domain.ChatAddress) (domain.ChatIdentity, error) {
+	return t.findChatIdentity(ctx, address)
+}
+
+func (t transaction) findChatIdentity(ctx context.Context, address domain.ChatAddress) (domain.ChatIdentity, error) {
+	identity := domain.ChatIdentity{Platform: address.Platform, CorpID: address.CorpID, ExternalUserID: address.ExternalUserID}
 	err := t.tx.QueryRowContext(
 		ctx,
 		`SELECT c.tenant_id, c.user_id, m.role
 		FROM chat_identities c
 		JOIN memberships m ON m.tenant_id = c.tenant_id AND m.user_id = c.user_id
-		WHERE c.platform = ? AND c.external_user_id = ? AND m.status = 'active'`,
-		platform,
-		externalUserID,
+		WHERE c.platform = ? AND c.corp_id = ? AND c.external_user_id = ? AND m.status = 'active'`,
+		address.Platform,
+		address.CorpID,
+		address.ExternalUserID,
 	).Scan(&identity.TenantID, &identity.UserID, &identity.Role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.ChatIdentity{}, domain.ErrChatSenderNotLinked
@@ -65,17 +67,20 @@ func (t transaction) InsertChatBindingCode(ctx context.Context, code domain.Chat
 // 竞态窗口。
 func (t transaction) RedeemChatBindingCode(
 	ctx context.Context,
-	platform, codeHash, externalUserID string,
+	address domain.ChatAddress,
+	codeHash string,
 	now time.Time,
 ) (domain.ChatIdentity, error) {
-	identity := domain.ChatIdentity{Platform: platform, ExternalUserID: externalUserID}
+	platform, externalUserID := address.Platform, address.ExternalUserID
+	identity := domain.ChatIdentity{Platform: platform, CorpID: address.CorpID, ExternalUserID: externalUserID}
 	// 这个外部账号可能已经绑在别的成员名下。直接插入会撞主键，但那样报错含糊，
 	// 而且语义上等于让持码人把别人的账号悄悄换到自己名下。明确拒绝，要求先解绑。
 	var boundTo string
 	err := t.tx.QueryRowContext(
 		ctx,
-		`SELECT user_id FROM chat_identities WHERE platform = ? AND external_user_id = ?`,
+		`SELECT user_id FROM chat_identities WHERE platform = ? AND corp_id = ? AND external_user_id = ?`,
 		platform,
+		address.CorpID,
 		externalUserID,
 	).Scan(&boundTo)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -120,9 +125,10 @@ func (t transaction) RedeemChatBindingCode(
 	if _, err := t.tx.ExecContext(
 		ctx,
 		`INSERT INTO chat_identities
-		(platform, external_user_id, tenant_id, user_id, created_by_user_id, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`,
+		(platform, corp_id, external_user_id, tenant_id, user_id, created_by_user_id, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		platform,
+		address.CorpID,
 		externalUserID,
 		identity.TenantID,
 		identity.UserID,

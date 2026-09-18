@@ -168,6 +168,12 @@ func TestWorkerMarksNonRetryableProviderFailure(t *testing.T) {
 			Code: "provider_unauthorized", SafeMessage: "Provider 认证失败", Retryable: false,
 		}
 	}})
+	// 模型调用失败是最常见的失败；投件人必须收到一句结局，而不是永远等下去。
+	var notified []string
+	worker.OnJobFinished(func(_ context.Context, _, jobID string) error {
+		notified = append(notified, jobID)
+		return nil
+	})
 	if err := worker.ProcessOne(context.Background(), fixture.job); err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +183,9 @@ func TestWorkerMarksNonRetryableProviderFailure(t *testing.T) {
 	}
 	if job.Status != domain.JobFailed || job.ErrorCode != "provider_unauthorized" {
 		t.Fatalf("failed job = %#v", job)
+	}
+	if len(notified) != 1 || notified[0] != fixture.job.ID {
+		t.Fatalf("finished hook calls = %v, want exactly one for the failed job", notified)
 	}
 }
 

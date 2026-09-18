@@ -473,19 +473,21 @@ AuditEvent 追加写，不保存密钥、完整单据、完整模型输出或证
 
 ### 聊天收单（ChatIdentity / ChatBindingCode / ChatConnector / ChatSession）
 
-四张表，分别回答「这个人是谁」「怎么证明是他」「这个工作区连的是哪个机器人」「他手上这份单据谈到哪了」。
+四张表，分别回答「这个人是谁」「怎么证明是他」「这个工作区连的是哪几个机器人」「他手上这份单据谈到哪了」。
 
-**chat_identities**（迁移 `0010`）：platform、external_user_id、tenant_id、user_id、created_by_user_id、created_at。主键 `(platform, external_user_id)`，所以一个钉钉账号只能绑到一个成员。外键指向 `memberships`，成员被移出工作区时绑定随之失效。`external_user_id` 用钉钉的 `senderStaffId`，改昵称换头像都不影响。
+**chat_identities**（迁移 `0010`，`0019` 加企业）：platform、corp_id、external_user_id、tenant_id、user_id、created_by_user_id、created_at。主键 `(platform, corp_id, external_user_id)`：钉钉的 userid 只在同一企业内唯一，必须带上企业才不会和另一家企业的人撞在一起。`corp_id` 为空串表示迁移前的存量绑定、企业未知。认人只做精确匹配，从不凭一条消息逐人认领存量绑定；存量绑定由迁移前那个机器人（`chat_connectors.adopts_legacy_identities`）学到企业时一次性补齐。另有 `(platform, tenant_id, user_id)` 唯一：每个成员同时只绑一个账号。外键指向 `memberships`，成员被移出工作区时绑定随之失效；查询只认 `status = 'active'` 的成员。
 
 **chat_binding_codes**（迁移 `0011`）：一次性绑定码，只存哈希，有效期 10 分钟，用过即失效。
 
-**chat_connectors**（迁移 `0013`）：tenant_id、platform、app_key、encrypted_app_secret、detection_status、detection_checked_at、detection_safe_message、active、version、updated_by_user_id、created_at、updated_at。主键 `(tenant_id, platform)`，另有 `(platform, app_key)` 唯一——同一个钉钉应用不能被两个工作区同时使用。AppSecret 与邮箱密码、Provider API Key 共用主密钥加密。
+**chat_connectors**（迁移 `0013`，`0019` 改为一个工作区多个）：id、tenant_id、platform、display_name、corp_id、app_key、encrypted_app_secret、detection_status、detection_checked_at、detection_safe_message、active、version、updated_by_user_id、created_at、updated_at。主键为 `id`，一个工作区可以有多个——多家企业各用自己的钉钉时各配一个。`(platform, app_key)` 全局唯一：同一个应用只能被认领一次。`corp_id` 在收到第一条回调时学到，此后不变；主动推送时据此挑对机器人，推给某人的消息只走他所在企业的那个应用，找不到就不发，绝不借用别家企业的应用。写入时核对 AppKey，换过应用之后迟到的旧回调写不进去。`adopts_legacy_identities` 标出迁移前就存在的那个机器人：它学到企业时，同一事务里把本工作区 `corp_id` 为空的存量绑定补成这家企业（已有同地址新绑定的跳过），随后撤销标记。换 AppKey 等于换了应用，`corp_id` 清空、标记撤销。AppSecret 与邮箱密码、Provider API Key 共用主密钥加密。
 
-**chat_sessions**（迁移 `0017`，`0018` 增加 plan_json）：platform、external_user_id、tenant_id、user_id、job_id、document_name、state、expected_revision、reminded、plan_json、started_at、updated_at。
+**chat_sessions**（迁移 `0017`，`0018` 加 plan_json，`0019` 加企业与队列）：platform、corp_id、external_user_id、tenant_id、user_id、job_id、document_name、state、expected_revision、plan_json、queued_job_ids、reminded、started_at、updated_at。
 
-主键同样是 `(platform, external_user_id)`，这一条就是「一个人同时只有一份在办单据」的机制保证，不靠应用层自觉。state 取值为 `awaiting_decision`、`awaiting_field_value`、`awaiting_duplicate`、`awaiting_candidates`、`awaiting_allocation_amount`。`plan_json` 记这段对话攒下的决定（待改字段、已判的重复、已选候选与金额），攒齐后一次性交给与网页同一条确认用例。
+主键 `(platform, corp_id, external_user_id)`，这一条就是「一个人同时只有一份在办单据」的机制保证。对话进行中又识别完的单据不覆盖会话，而是追加进 `queued_job_ids`；当前这份结束后按顺序推出下一份。state 取值为 `awaiting_decision`、`awaiting_field_value`、`awaiting_evidence_quote`、`awaiting_evidence_page`、`awaiting_duplicate`、`awaiting_candidates`、`awaiting_allocation_amount`，其中两个 evidence 状态用于补 AI 没识别出的字段（ADR-0041）。`plan_json` 记这段对话攒下的决定，攒齐后一次性交给与网页同一条确认用例。
 
-会话是纯对话状态：删掉它不改变任何账目，单据回到网页的待审核队列。外键对 `chat_identities` 和 `processing_jobs` 都是级联删除，解绑或单据消失时不留悬挂会话。20 分钟未响应提醒一次（`reminded`），30 分钟后清理。
+`expected_revision` 是用户在聊天里看到的那一版：确认与作废只对这一版提交，单据在别处被改过时先把新的一版摆给他重看。会话的更新与删除都带 `job_id` 条件，谈的已不是这份单据就不写，避免覆盖别人的进度。
+
+会话是纯对话状态：删掉它不改变任何账目，单据回到网页的待审核队列。外键对 `chat_identities` 级联更新与删除（补齐企业时会话跟着改键），对 `processing_jobs` 级联删除。提醒与超时按 `updated_at`（最后一次互动）计算：闲置 20 分钟提醒一次（`reminded`，提醒本身不算互动），闲置 30 分钟清理。
 
 ### Document 来源扩展
 

@@ -188,9 +188,27 @@ func (a *OpenAPI) SendText(ctx context.Context, userID, text string) error {
 		return fmt.Errorf("send chat text: %w", err)
 	}
 	defer response.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<16))
+	raw, _ := io.ReadAll(io.LimitReader(response.Body, 1<<16))
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("send chat text: status %d", response.StatusCode)
 	}
+	// 接口对「这个人不在本企业」「被限流」也回 200，名单放在响应体里。只看状态码
+	// 会把没送到当成送到了，调用方据此建会话，用户就会对一张没见过的卡片回话。
+	var result struct {
+		Invalid        []string `json:"invalidStaffIdList"`
+		FlowControlled []string `json:"flowControlledStaffIdList"`
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &result) == nil {
+		for _, listed := range [][]string{result.Invalid, result.FlowControlled} {
+			for _, id := range listed {
+				if id == userID {
+					return fmt.Errorf("%w: %s", ErrNotDelivered, userID)
+				}
+			}
+		}
+	}
 	return nil
 }
+
+// ErrNotDelivered 表示平台收下了请求，但明说这个人没收到（不在本企业或被限流）。
+var ErrNotDelivered = errors.New("chat message not delivered")

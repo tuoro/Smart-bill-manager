@@ -3,6 +3,7 @@ package dingtalk
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,6 +39,22 @@ func fakeDingTalk(t *testing.T, tokenCalls *int32, payload []byte) *httptest.Ser
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"downloadUrl": server.URL + "/blob/" + body["downloadCode"]})
+		case "/v1.0/robot/oToMessages/batchSend":
+			var body struct {
+				UserIDs []string `json:"userIds"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			// 合成规则：不在本企业的人与被限流的人都回 200，名单放响应体。
+			response := map[string]any{"processQueryKey": "q"}
+			for _, id := range body.UserIDs {
+				switch id {
+				case "stranger":
+					response["invalidStaffIdList"] = []string{id}
+				case "throttled":
+					response["flowControlledStaffIdList"] = []string{id}
+				}
+			}
+			_ = json.NewEncoder(w).Encode(response)
 		default:
 			if strings.HasPrefix(r.URL.Path, "/blob/") {
 				_, _ = w.Write(payload)
@@ -115,5 +132,22 @@ func TestDownloadMessageFileStopsAtTheSizeLimit(t *testing.T) {
 	api := newTestAPI(server, &now)
 	if _, err := api.DownloadMessageFile(context.Background(), "big"); err != ErrFileTooLarge {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// 平台对「不在本企业」「被限流」也回 200，名单在响应体里。只看状态码会把没送到
+// 当成送到，调用方据此建会话，用户就会对一张没见过的卡片回话。
+func TestSendTextReportsRecipientsThePlatformDidNotDeliverTo(t *testing.T) {
+	var tokenCalls int32
+	server := fakeDingTalk(t, &tokenCalls, nil)
+	now := time.Date(2026, 9, 19, 0, 0, 0, 0, time.UTC)
+	api := newTestAPI(server, &now)
+	if err := api.SendText(context.Background(), "member", "你好"); err != nil {
+		t.Fatalf("delivered send = %v", err)
+	}
+	for _, recipient := range []string{"stranger", "throttled"} {
+		if err := api.SendText(context.Background(), recipient, "你好"); !errors.Is(err, ErrNotDelivered) {
+			t.Fatalf("send to %s = %v, want ErrNotDelivered", recipient, err)
+		}
 	}
 }

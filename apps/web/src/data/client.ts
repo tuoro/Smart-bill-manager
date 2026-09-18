@@ -319,32 +319,37 @@ export const api = {
       body: JSON.stringify({ current_password, new_password }),
     })
   },
-  chatConnector(platform: ChatPlatform): Promise<ChatConnector> {
-    return request(`/chat-connectors/${encodeURIComponent(platform)}`)
+  chatConnectors(): Promise<{ items: ChatConnector[] }> {
+    return request('/chat-connectors')
   },
-  saveChatConnector(
-    platform: ChatPlatform,
-    app_key: string,
-    app_secret: string,
+  createChatConnector(input: {
+    platform: ChatPlatform
+    display_name: string
+    app_key: string
+    app_secret: string
+  }): Promise<ChatConnector> {
+    return request('/chat-connectors', { method: 'POST', body: JSON.stringify(input) })
+  },
+  updateChatConnector(
+    id: string,
+    input: { display_name: string; app_key: string; app_secret: string },
   ): Promise<ChatConnector> {
-    return request(`/chat-connectors/${encodeURIComponent(platform)}`, {
+    return request(`/chat-connectors/${encodeURIComponent(id)}`, {
       method: 'PUT',
-      body: JSON.stringify({ app_key, app_secret }),
+      body: JSON.stringify(input),
     })
   },
-  deleteChatConnector(platform: ChatConnector['platform']): Promise<void> {
-    return request(`/chat-connectors/${encodeURIComponent(platform)}`, { method: 'DELETE' })
+  deleteChatConnector(id: string): Promise<void> {
+    return request(`/chat-connectors/${encodeURIComponent(id)}`, { method: 'DELETE' })
   },
-  detectChatConnector(platform: ChatPlatform): Promise<ChatConnector> {
-    return request(`/chat-connectors/${encodeURIComponent(platform)}/detect`, { method: 'POST' })
+  detectChatConnector(id: string): Promise<ChatConnector> {
+    return request(`/chat-connectors/${encodeURIComponent(id)}/detect`, { method: 'POST' })
   },
-  activateChatConnector(platform: ChatPlatform): Promise<ChatConnector> {
-    return request(`/chat-connectors/${encodeURIComponent(platform)}/activate`, { method: 'POST' })
+  activateChatConnector(id: string): Promise<ChatConnector> {
+    return request(`/chat-connectors/${encodeURIComponent(id)}/activate`, { method: 'POST' })
   },
-  deactivateChatConnector(platform: ChatPlatform): Promise<ChatConnector> {
-    return request(`/chat-connectors/${encodeURIComponent(platform)}/deactivate`, {
-      method: 'POST',
-    })
+  deactivateChatConnector(id: string): Promise<ChatConnector> {
+    return request(`/chat-connectors/${encodeURIComponent(id)}/deactivate`, { method: 'POST' })
   },
   chatBindings(): Promise<{ items: ChatBinding[] }> {
     return request('/chat-bindings')

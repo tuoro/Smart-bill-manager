@@ -2197,3 +2197,63 @@ func reviewMigrationsDir(t *testing.T) string {
 	}
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "../../../../../infra/migrations"))
 }
+
+// ADR-0041：AI 单据里原本缺失的字段可以用人工摘录（页码 + 票面原文）补上——AI 没
+// 摘到那段文字时别无其他出处可选，不放开这份单据就只能一直卡着。AI 已识别出来、
+// 带着自己证据的字段仍然不许用手写摘录替换出处。
+func TestAIReviewAcceptsManualEvidenceOnlyForFieldsTheAIMissed(t *testing.T) {
+	fixture := newReviewFixture(t)
+	service := NewService(fixture.store, fixture.store, system.IDGenerator{}, fixedClock{now: fixture.now.Add(time.Hour)})
+	ctx := context.Background()
+	initial, err := service.Get(ctx, fixture.tenant, fixture.jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if initial.OriginAiRunID == "" {
+		t.Fatal("fixture must be an AI review for this test to mean anything")
+	}
+	// 先把商户变成缺失，模拟 AI 没识别出来、单据被挡住。
+	missing := revisionInputFrom(initial)
+	merchant := revisionFieldIndex(missing.Fields, "merchant")
+	missing.Fields[merchant].Presence = "absent"
+	missing.Fields[merchant].Value = nil
+	missing.Fields[merchant].EvidenceIDs = nil
+	blocked, err := service.Revise(ctx, fixture.tenant, fixture.jobID, missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blocked.Status != domain.ClaimBlocked {
+		t.Fatalf("status = %s, want blocked", blocked.Status)
+	}
+
+	// 已识别出的金额想换成手写摘录：拒绝。
+	overwrite := revisionInputFrom(blocked)
+	amount := revisionFieldIndex(overwrite.Fields, "amount_minor")
+	overwrite.Fields[amount].Value = json.RawMessage(`999`)
+	overwrite.Fields[amount].EvidenceIDs = nil
+	overwrite.Fields[amount].ManualEvidence = []domain.ManualEvidenceInput{{Page: 1, Quote: "¥9.99"}}
+	_, err = service.Revise(ctx, fixture.tenant, fixture.jobID, overwrite)
+	var rule *domain.RuleError
+	if !errors.As(err, &rule) || rule.Code != "manual_evidence_not_allowed" {
+		t.Fatalf("manual evidence on an AI-recognized field = %v", err)
+	}
+
+	// 缺失的商户用票面原文补上：接受，单据解除阻断，证据记成人工摘录。
+	filled := revisionInputFrom(blocked)
+	merchant = revisionFieldIndex(filled.Fields, "merchant")
+	filled.Fields[merchant].Presence = "present"
+	filled.Fields[merchant].Value = json.RawMessage(`"票面上的商户"`)
+	filled.Fields[merchant].EvidenceIDs = nil
+	filled.Fields[merchant].ManualEvidence = []domain.ManualEvidenceInput{{Page: 1, Quote: "票面上的商户"}}
+	recovered, err := service.Revise(ctx, fixture.tenant, fixture.jobID, filled)
+	if err != nil {
+		t.Fatalf("filling a missing field with manual evidence = %v", err)
+	}
+	if recovered.Status != domain.ClaimReadyForReview {
+		t.Fatalf("status after filling = %s", recovered.Status)
+	}
+	field := recovered.Fields[fieldIndex(recovered.Fields, "merchant")]
+	if field.Source != "user" || len(field.Evidence) != 1 || field.Evidence[0].Quote != "票面上的商户" || field.Evidence[0].Page != 1 {
+		t.Fatalf("filled merchant = %#v", field)
+	}
+}

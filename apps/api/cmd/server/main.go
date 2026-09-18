@@ -273,8 +273,11 @@ func runApplication(ctx context.Context, config config, logger *slog.Logger) err
 		secretCipher,
 		dingtalk.NewProber(),
 		chatManager,
+		system.IDGenerator{},
 		system.Clock{},
+		logger,
 	)
+	chatManager.BindCorpLearner(chatConnectorService.LearnCorp)
 	httpServer, err := httpapi.NewServer(
 		authService,
 		accounts.NewService(store, hasher, cryptography.TokenGenerator{}, system.IDGenerator{}, system.Clock{}),
@@ -353,8 +356,9 @@ func runApplication(ctx context.Context, config config, logger *slog.Logger) err
 	} else if fixed > 0 {
 		logger.Info("reconciled trip link drift", "facts", fixed)
 	}
+	// 收单通道起不来不该拖垮记账本身：记下原因，网页照常提供服务。
 	if err := chatConnectorService.StartActive(ctx); err != nil {
-		return fmt.Errorf("start chat connectors: %w", err)
+		logger.Error("start chat connectors", "error", err)
 	}
 	go func() {
 		logger.Info("server listening", "address", config.httpAddress, "version", version)

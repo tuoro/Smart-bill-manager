@@ -225,7 +225,10 @@ func revisionCandidates(
 	return revisionCandidatesForPurpose(current, input, false)
 }
 
-// 只有已授权的正式字段纠错用例可以在真实 AI 来源之上追加人工摘录。
+// 人工摘录（页码 + 票面原文）在三种情况下可用：人工录入的审核、已授权的正式字段
+// 纠错，以及 AI 识别的单据里原本缺失的字段。最后一种是 ADR-0041 放开的：AI 没摘到
+// 那段文字时，别无其他出处可选，不放开这份单据就只能一直卡着。AI 已经识别出来、
+// 带着自己证据的字段仍然只能引用原有证据，人不能用手写摘录替换 AI 的出处。
 func revisionCandidatesForPurpose(current ports.ReviewSnapshot, input RevisionInput, correction bool) ([]domain.FieldCandidate, map[string][]ports.ReviewEvidence, error) {
 	oldFields := make(map[string]ports.ReviewField, len(current.Fields))
 	evidenceByID := make(map[string]ports.ReviewEvidence)
@@ -283,8 +286,9 @@ func revisionCandidatesForPurpose(current ports.ReviewSnapshot, input RevisionIn
 			Value:     value,
 			Issues:    []string{},
 		}
-		if len(entry.ManualEvidence) > 0 && current.OriginAiRunID != "" && !correction {
-			return nil, nil, domain.NewRuleError("manual_evidence_not_allowed", "当前审核不是人工录入，请选择已有证据", domain.ErrInvalidInput)
+		wasMissing := !existed || old.Presence != "present"
+		if len(entry.ManualEvidence) > 0 && current.OriginAiRunID != "" && !correction && !wasMissing {
+			return nil, nil, domain.NewRuleError("manual_evidence_not_allowed", "AI 已识别出的字段只能引用原有证据；人工摘录只用于补 AI 没识别出来的字段", domain.ErrInvalidInput)
 		}
 		if len(entry.ManualEvidence) > 0 && len(entry.ManualEvidence)+len(selectedIDs) > 8 {
 			return nil, nil, domain.NewRuleError("too_many_manual_evidence", "每个字段已有和新增证据合计最多 8 条", domain.ErrInvalidInput)

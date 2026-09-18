@@ -274,39 +274,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/chat-connectors/{platform}": {
+    "/chat-connectors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 当前工作区接入的全部机器人应用。一个工作区可以接多个——多家企业各用自己的 钉钉时各配一个。密钥永不回显，只说有没有。 */
+        get: operations["listChatConnectors"];
+        put?: never;
+        /** @description 新增一个机器人应用。新凭据从 pending 开始，检测通过才能启用。AppSecret 用主密钥 加密落库。同一个 AppKey 全局只能配置一次。 */
+        post: operations["createChatConnector"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat-connectors/{connector_id}": {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                platform: components["schemas"]["ChatPlatform"];
+                connector_id: components["parameters"]["ChatConnectorId"];
             };
             cookie?: never;
         };
-        /** @description 当前工作区在该平台上的机器人凭据状态。密钥永不回显，只说有没有。 */
+        /** @description 一个机器人应用的凭据状态。密钥永不回显，只说有没有。 */
         get: operations["getChatConnector"];
-        /** @description 保存或替换凭据。保存即重置：检测回到 pending、启用清零、正在运行的连接停掉 ——新凭据没验过就不该有连接在用它。AppSecret 用主密钥加密落库。 app_secret 留空表示沿用已保存的那把（只改 AppKey 时用），从未保存过时不可留空。 */
-        put: operations["saveChatConnector"];
+        /** @description 修改名称或凭据。保存即重置：检测回到 pending、启用清零、正在运行的连接停掉 ——新凭据没验过就不该有连接在用它。app_secret 留空表示沿用已保存的那把； 换了 AppKey 等于换了应用，已学到的企业随之清空。 */
+        put: operations["updateChatConnector"];
         post?: never;
-        /** @description 移除整条凭据：连接停掉、密文一并删除，页面回到「尚未配置」。已绑定的成员不受影响，重新配置后即可继续投递。 */
+        /** @description 移除这个机器人应用：连接停掉、密文一并删除。已绑定的成员不受影响。 */
         delete: operations["deleteChatConnector"];
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/chat-connectors/{platform}/detect": {
+    "/chat-connectors/{connector_id}/detect": {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                platform: components["schemas"]["ChatPlatform"];
+                connector_id: components["parameters"]["ChatConnectorId"];
             };
             cookie?: never;
         };
         get?: never;
         put?: never;
-        /** @description 用凭据向平台换一次 access token 验证有效性；不建立长连接，可反复执行。成败都记录。 */
+        /** @description 用凭据向平台换一次 access token 验证有效性；不建立长连接，可反复执行。成败都记录。 保存的密文用当前主密钥解不开时也记为失败并说明原因。 */
         post: operations["detectChatConnector"];
         delete?: never;
         options?: never;
@@ -314,12 +332,12 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/chat-connectors/{platform}/activate": {
+    "/chat-connectors/{connector_id}/activate": {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                platform: components["schemas"]["ChatPlatform"];
+                connector_id: components["parameters"]["ChatConnectorId"];
             };
             cookie?: never;
         };
@@ -333,18 +351,18 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/chat-connectors/{platform}/deactivate": {
+    "/chat-connectors/{connector_id}/deactivate": {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                platform: components["schemas"]["ChatPlatform"];
+                connector_id: components["parameters"]["ChatConnectorId"];
             };
             cookie?: never;
         };
         get?: never;
         put?: never;
-        /** @description 停用并断开长连接。凭据保留，可再次启用。 */
+        /** @description 停用并断开长连接，之后不会再自动重连。凭据保留，可再次启用。 */
         post: operations["deactivateChatConnector"];
         delete?: never;
         options?: never;
@@ -1865,7 +1883,13 @@ export interface components {
             created_at: string;
         };
         ChatConnector: {
+            /** Format: uuid */
+            id: string;
             platform: components["schemas"]["ChatPlatform"];
+            /** @description 管理员给这个机器人起的名字，用来分清是哪家企业的；可以为空。 */
+            display_name: string;
+            /** @description 这个应用所属的企业，收到第一条消息时自动识别；此前为空。 */
+            corp_id: string;
             app_key: string;
             /** @description 是否已保存 AppSecret。密钥本身永不回显。 */
             has_secret: boolean;
@@ -2736,6 +2760,7 @@ export interface components {
         CorrectionFactId: string;
         CsrfToken: string;
         IdempotencyKey: string;
+        ChatConnectorId: string;
         DocumentId: string;
         JobId: string;
         ClaimSetId: string;
@@ -3297,12 +3322,89 @@ export interface operations {
             };
         };
     };
+    listChatConnectors: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 机器人列表，按创建时间排列 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["ChatConnector"][];
+                    };
+                };
+            };
+            /** @description 会话失效 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    createChatConnector: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CsrfToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    platform: components["schemas"]["ChatPlatform"];
+                    display_name: string;
+                    app_key: string;
+                    app_secret: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 已新增，待检测 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatConnector"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            /** @description 会话失效 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["Forbidden"];
+            /** @description 这个 AppKey 已经被使用 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     getChatConnector: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                platform: components["schemas"]["ChatPlatform"];
+                connector_id: components["parameters"]["ChatConnectorId"];
             };
             cookie?: never;
         };
@@ -3325,29 +3427,24 @@ export interface operations {
                 content?: never;
             };
             403: components["responses"]["Forbidden"];
-            /** @description 尚未配置 */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
+            404: components["responses"]["NotFound"];
         };
     };
-    saveChatConnector: {
+    updateChatConnector: {
         parameters: {
             query?: never;
             header: {
                 "X-CSRF-Token": components["parameters"]["CsrfToken"];
             };
             path: {
-                platform: components["schemas"]["ChatPlatform"];
+                connector_id: components["parameters"]["ChatConnectorId"];
             };
             cookie?: never;
         };
         requestBody: {
             content: {
                 "application/json": {
+                    display_name: string;
                     app_key: string;
                     app_secret: string;
                 };
@@ -3372,7 +3469,8 @@ export interface operations {
                 content?: never;
             };
             403: components["responses"]["Forbidden"];
-            /** @description 该 AppKey 已被另一个工作区使用 */
+            404: components["responses"]["NotFound"];
+            /** @description 这个 AppKey 已经被使用，或凭据刚被他人修改 */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3388,7 +3486,7 @@ export interface operations {
                 "X-CSRF-Token": components["parameters"]["CsrfToken"];
             };
             path: {
-                platform: components["schemas"]["ChatPlatform"];
+                connector_id: components["parameters"]["ChatConnectorId"];
             };
             cookie?: never;
         };
@@ -3420,7 +3518,7 @@ export interface operations {
                 "X-CSRF-Token": components["parameters"]["CsrfToken"];
             };
             path: {
-                platform: components["schemas"]["ChatPlatform"];
+                connector_id: components["parameters"]["ChatConnectorId"];
             };
             cookie?: never;
         };
@@ -3443,13 +3541,7 @@ export interface operations {
                 content?: never;
             };
             403: components["responses"]["Forbidden"];
-            /** @description 尚未配置 */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
+            404: components["responses"]["NotFound"];
         };
     };
     activateChatConnector: {
@@ -3459,7 +3551,7 @@ export interface operations {
                 "X-CSRF-Token": components["parameters"]["CsrfToken"];
             };
             path: {
-                platform: components["schemas"]["ChatPlatform"];
+                connector_id: components["parameters"]["ChatConnectorId"];
             };
             cookie?: never;
         };
@@ -3482,14 +3574,8 @@ export interface operations {
                 content?: never;
             };
             403: components["responses"]["Forbidden"];
-            /** @description 尚未配置 */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description 凭据未通过检测 */
+            404: components["responses"]["NotFound"];
+            /** @description 凭据未通过检测，或保存的密文无法解密 */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3505,7 +3591,7 @@ export interface operations {
                 "X-CSRF-Token": components["parameters"]["CsrfToken"];
             };
             path: {
-                platform: components["schemas"]["ChatPlatform"];
+                connector_id: components["parameters"]["ChatConnectorId"];
             };
             cookie?: never;
         };
@@ -3528,13 +3614,7 @@ export interface operations {
                 content?: never;
             };
             403: components["responses"]["Forbidden"];
-            /** @description 尚未配置 */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
+            404: components["responses"]["NotFound"];
         };
     };
     getFactCorrection: {

@@ -171,17 +171,19 @@ func (s *Server) Handler() http.Handler {
 	router.Handle("GET /api/v1/chat-bindings", s.requireSession(http.HandlerFunc(s.chatBindingsHandler)))
 	router.Handle("DELETE /api/v1/chat-bindings/{platform}", s.requireSession(s.requireCSRF(http.HandlerFunc(s.deleteChatBindingHandler))))
 	router.Handle("POST /api/v1/chat-binding-codes", s.requireSession(s.requireCSRF(http.HandlerFunc(s.createChatBindingCodeHandler))))
-	router.Handle("GET /api/v1/chat-connectors/{platform}", s.requireSession(http.HandlerFunc(s.chatConnectorHandler)))
-	router.Handle("PUT /api/v1/chat-connectors/{platform}", s.requireSession(s.requireCSRF(http.HandlerFunc(s.saveChatConnectorHandler))))
-	router.Handle("DELETE /api/v1/chat-connectors/{platform}", s.requireSession(s.requireCSRF(http.HandlerFunc(s.deleteChatConnectorHandler))))
-	router.Handle("POST /api/v1/chat-connectors/{platform}/detect", s.requireSession(s.requireCSRF(s.chatConnectorAction(func(r *http.Request, t domain.TenantContext, p string) (chatconnectors.Public, error) {
-		return s.chatConnectors.Detect(r.Context(), t, p)
+	router.Handle("GET /api/v1/chat-connectors", s.requireSession(http.HandlerFunc(s.listChatConnectorsHandler)))
+	router.Handle("POST /api/v1/chat-connectors", s.requireSession(s.requireCSRF(http.HandlerFunc(s.createChatConnectorHandler))))
+	router.Handle("GET /api/v1/chat-connectors/{connector_id}", s.requireSession(http.HandlerFunc(s.chatConnectorHandler)))
+	router.Handle("PUT /api/v1/chat-connectors/{connector_id}", s.requireSession(s.requireCSRF(http.HandlerFunc(s.updateChatConnectorHandler))))
+	router.Handle("DELETE /api/v1/chat-connectors/{connector_id}", s.requireSession(s.requireCSRF(http.HandlerFunc(s.deleteChatConnectorHandler))))
+	router.Handle("POST /api/v1/chat-connectors/{connector_id}/detect", s.requireSession(s.requireCSRF(s.chatConnectorAction(func(r *http.Request, t domain.TenantContext, id string) (chatconnectors.Public, error) {
+		return s.chatConnectors.Detect(r.Context(), t, id)
 	}))))
-	router.Handle("POST /api/v1/chat-connectors/{platform}/activate", s.requireSession(s.requireCSRF(s.chatConnectorAction(func(r *http.Request, t domain.TenantContext, p string) (chatconnectors.Public, error) {
-		return s.chatConnectors.Activate(r.Context(), t, p)
+	router.Handle("POST /api/v1/chat-connectors/{connector_id}/activate", s.requireSession(s.requireCSRF(s.chatConnectorAction(func(r *http.Request, t domain.TenantContext, id string) (chatconnectors.Public, error) {
+		return s.chatConnectors.Activate(r.Context(), t, id)
 	}))))
-	router.Handle("POST /api/v1/chat-connectors/{platform}/deactivate", s.requireSession(s.requireCSRF(s.chatConnectorAction(func(r *http.Request, t domain.TenantContext, p string) (chatconnectors.Public, error) {
-		return s.chatConnectors.Deactivate(r.Context(), t, p)
+	router.Handle("POST /api/v1/chat-connectors/{connector_id}/deactivate", s.requireSession(s.requireCSRF(s.chatConnectorAction(func(r *http.Request, t domain.TenantContext, id string) (chatconnectors.Public, error) {
+		return s.chatConnectors.Deactivate(r.Context(), t, id)
 	}))))
 	router.Handle("GET /api/v1/session", s.requireSession(http.HandlerFunc(s.sessionHandler)))
 	router.Handle("DELETE /api/v1/session", s.requireSession(s.requireCSRF(http.HandlerFunc(s.logoutHandler))))

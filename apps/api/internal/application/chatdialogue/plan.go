@@ -15,6 +15,12 @@ import (
 type plan struct {
 	// 正在等新值的字段路径。
 	FieldPath string `json:"field_path,omitempty"`
+	// 补 AI 没识别出来的字段时，值先存在这里，等拿到票面原文与页码作证据后
+	// 一起提交。PendingRaw 是用户原样回的那句，「同上」时直接当作原文。
+	PendingValue   json.RawMessage `json:"pending_value,omitempty"`
+	PendingRaw     string          `json:"pending_raw,omitempty"`
+	PendingDisplay string          `json:"pending_display,omitempty"`
+	PendingQuote   string          `json:"pending_quote,omitempty"`
 	// 疑似重复逐笔判断的进度与结果。
 	DuplicateIndex int                          `json:"duplicate_index,omitempty"`
 	Duplicates     []domain.DuplicateResolution `json:"duplicates,omitempty"`
@@ -48,6 +54,10 @@ func (p plan) resolved(review ports.ReviewSnapshot) bool {
 		return false
 	}
 	if len(review.Candidates) > 0 && p.Mode == "" {
+		return false
+	}
+	// 决定了要关联、却一张都没分：还没判断完，不能拿去确认。
+	if p.Mode == "allocate_candidates" && len(p.Allocations) == 0 {
 		return false
 	}
 	return true

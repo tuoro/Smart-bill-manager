@@ -10,10 +10,30 @@ import (
 )
 
 type createProviderRequest struct {
-	BaseURL    string `json:"base_url"`
-	APIKey     string `json:"api_key"`
-	Model      string `json:"model"`
-	OutputMode string `json:"output_mode"`
+	BaseURL         string `json:"base_url"`
+	APIKey          string `json:"api_key"`
+	Model           string `json:"model"`
+	OutputMode      string `json:"output_mode"`
+	TemperatureMode string `json:"temperature_mode"`
+	ThinkingMode    string `json:"thinking_mode"`
+}
+
+// temperatureModeOrDefault：请求里省略采样温度时沿用一直以来的 zero，
+// 不认识的值原样交给服务层拒绝。
+func temperatureModeOrDefault(value string) string {
+	if value == "" {
+		return ports.ProviderTemperatureZero
+	}
+	return value
+}
+
+// thinkingModeOrDefault：省略深度推理时什么都不发，与此前的请求完全相同。
+// 不按 Base URL 猜参数——那是网页表单的填写建议，接口与适配器不认品牌。
+func thinkingModeOrDefault(value string) string {
+	if value == "" {
+		return ports.ProviderThinkingProviderDefault
+	}
+	return value
 }
 
 func (s *Server) createProviderConfigHandler(response http.ResponseWriter, request *http.Request) {
@@ -30,11 +50,13 @@ func (s *Server) createProviderConfigHandler(response http.ResponseWriter, reque
 	apiKey := []byte(input.APIKey)
 	defer clear(apiKey)
 	config, err := s.providers.Create(request.Context(), providers.CreateInput{
-		Tenant:     tenantContext(principal),
-		BaseURL:    input.BaseURL,
-		APIKey:     apiKey,
-		Model:      input.Model,
-		OutputMode: input.OutputMode,
+		Tenant:          tenantContext(principal),
+		BaseURL:         input.BaseURL,
+		APIKey:          apiKey,
+		Model:           input.Model,
+		OutputMode:      input.OutputMode,
+		TemperatureMode: temperatureModeOrDefault(input.TemperatureMode),
+		ThinkingMode:    thinkingModeOrDefault(input.ThinkingMode),
 	})
 	if err != nil {
 		writeError(response, request, err)
@@ -44,10 +66,12 @@ func (s *Server) createProviderConfigHandler(response http.ResponseWriter, reque
 }
 
 type updateProviderRequest struct {
-	BaseURL    string `json:"base_url"`
-	APIKey     string `json:"api_key"`
-	Model      string `json:"model"`
-	OutputMode string `json:"output_mode"`
+	BaseURL         string `json:"base_url"`
+	APIKey          string `json:"api_key"`
+	Model           string `json:"model"`
+	OutputMode      string `json:"output_mode"`
+	TemperatureMode string `json:"temperature_mode"`
+	ThinkingMode    string `json:"thinking_mode"`
 }
 
 func (s *Server) updateProviderConfigHandler(response http.ResponseWriter, request *http.Request) {
@@ -64,13 +88,15 @@ func (s *Server) updateProviderConfigHandler(response http.ResponseWriter, reque
 	apiKey := []byte(input.APIKey)
 	defer clear(apiKey)
 	config, err := s.providers.Update(request.Context(), providers.UpdateInput{
-		Tenant:     tenantContext(principal),
-		ConfigID:   request.PathValue("provider_config_id"),
-		BaseURL:    input.BaseURL,
-		APIKey:     apiKey,
-		Model:      input.Model,
-		OutputMode: input.OutputMode,
-		RequestID:  requestIDFromRequest(request),
+		Tenant:          tenantContext(principal),
+		ConfigID:        request.PathValue("provider_config_id"),
+		BaseURL:         input.BaseURL,
+		APIKey:          apiKey,
+		Model:           input.Model,
+		OutputMode:      input.OutputMode,
+		TemperatureMode: temperatureModeOrDefault(input.TemperatureMode),
+		ThinkingMode:    thinkingModeOrDefault(input.ThinkingMode),
+		RequestID:       requestIDFromRequest(request),
 	})
 	if err != nil {
 		writeError(response, request, err)
@@ -157,6 +183,8 @@ func providerConfigResponse(config ports.ProviderConfig) map[string]any {
 		"base_url":          config.BaseURL,
 		"model":             config.Model,
 		"output_mode":       config.OutputMode,
+		"temperature_mode":  config.TemperatureMode,
+		"thinking_mode":     config.ThinkingMode,
 		"capability_status": config.CapabilityStatus,
 		"active":            config.Active,
 		"version":           config.Version,

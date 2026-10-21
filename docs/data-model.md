@@ -143,12 +143,14 @@ M1、M2 实现上传单据、Claim/Fact 与分配链。M3 首切片新增 EmailS
 - encrypted_api_key；
 - model；
 - output_mode：`json_schema` 或 `json_object`；
+- temperature_mode：`zero`（发送 temperature = 0，默认）或 `provider_default`（不发送，用于锁死温度的模型）；
+- thinking_mode：关闭深度推理时发哪个参数——`enable_thinking_false`、`thinking_type_disabled`，或 `provider_default`（都不发，默认）。两项见 [ADR-0042](decisions/0042-explicit-sampling-settings-and-detection-diagnostics.md)；
 - capability_status、capability_checked_at；
 - capability_schema_version、capability_schema_sha256；
 - active；
 - version。
 
-同一租户最多一个 `active = true` 的 ProviderConfig，由数据库部分唯一约束或等价事务约束保证。任何 Base URL、模型、密钥、显式输出模式或当前 Provider-facing Schema 身份变化都形成新配置并使旧检测结果不可复用；重新检测通过且记录的 Schema 版本与 SHA-256 和运行时完全一致前不能激活或执行。安全配置指纹包含 Base URL、模型、输出模式、密钥和 Provider-facing Schema 身份。M1 有效连接/请求/Job 超时固定为 10/60/150 秒，不存入租户配置。密文和主密钥不能位于同一数据源。API 输出永不返回密文或可恢复密钥材料。
+同一租户最多一个 `active = true` 的 ProviderConfig，由数据库部分唯一约束或等价事务约束保证。任何 Base URL、模型、密钥、显式输出模式、采样温度、深度推理或当前 Provider-facing Schema 身份变化都形成新配置并使旧检测结果不可复用；重新检测通过且记录的 Schema 版本与 SHA-256 和运行时完全一致前不能激活或执行。安全配置指纹包含 Base URL、模型、输出模式、采样温度、深度推理、密钥和 Provider-facing Schema 身份。M1 有效连接/请求/Job 超时固定为 10/60/150 秒，不存入租户配置。密文和主密钥不能位于同一数据源。API 输出永不返回密文或可恢复密钥材料。
 
 ## Source
 

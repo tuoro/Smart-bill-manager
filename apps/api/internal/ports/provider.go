@@ -12,6 +12,21 @@ const (
 	ProviderOutputModeJSONObject = "json_object"
 )
 
+// 采样温度的两种显式选择。zero 发送 temperature = 0；provider_default 不发送，
+// 留给锁死了温度的模型（传 0 会被拒绝）。不会在被拒绝后自动切换。
+const (
+	ProviderTemperatureZero            = "zero"
+	ProviderTemperatureProviderDefault = "provider_default"
+)
+
+// 深度推理的三种显式选择。关闭它没有统一参数，所以存的是发哪个参数：
+// enable_thinking=false 或 thinking.type=disabled；provider_default 什么都不发。
+const (
+	ProviderThinkingProviderDefault = "provider_default"
+	ProviderThinkingEnableFalse     = "enable_thinking_false"
+	ProviderThinkingTypeDisabled    = "thinking_type_disabled"
+)
+
 type SecretCipher interface {
 	Encrypt(plaintext []byte) ([]byte, error)
 	Decrypt(ciphertext []byte) ([]byte, error)
@@ -25,6 +40,8 @@ type ProviderConfig struct {
 	EncryptedAPIKey         []byte
 	Model                   string
 	OutputMode              string
+	TemperatureMode         string
+	ThinkingMode            string
 	CapabilityStatus        string
 	CapabilityCheckedAt     *time.Time
 	CapabilitySafeMessage   string
@@ -43,6 +60,8 @@ type ProviderCredentials struct {
 	APIKey                  []byte
 	Model                   string
 	OutputMode              string
+	TemperatureMode         string
+	ThinkingMode            string
 	Version                 int
 	CapabilitySchemaVersion string
 	CapabilitySchemaSHA256  string
@@ -77,6 +96,8 @@ type ProviderUpdateCommand struct {
 	EncryptedAPIKey []byte
 	Model           string
 	OutputMode      string
+	TemperatureMode string
+	ThinkingMode    string
 	SafeFingerprint string
 	ActorUserID     string
 	AuditEventID    string

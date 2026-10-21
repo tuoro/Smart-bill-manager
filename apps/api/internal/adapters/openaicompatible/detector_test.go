@@ -44,11 +44,13 @@ func TestDetectorValidatesVisionAndStructuredOutput(t *testing.T) {
 		}, nil
 	})}
 	result := detector.DetectCapabilities(context.Background(), ports.ProviderCredentials{
-		BaseURL:    "https://provider.example.test/v1",
-		APIKey:     []byte("synthetic-key"),
-		Model:      "synthetic-model",
-		OutputMode: ports.ProviderOutputModeJSONSchema,
-		Version:    1,
+		BaseURL:         "https://provider.example.test/v1",
+		APIKey:          []byte("synthetic-key"),
+		Model:           "synthetic-model",
+		OutputMode:      ports.ProviderOutputModeJSONSchema,
+		TemperatureMode: ports.ProviderTemperatureZero,
+		ThinkingMode:    ports.ProviderThinkingProviderDefault,
+		Version:         1,
 	})
 	if !result.Passed {
 		t.Fatalf("detection failed: %s", result.SafeMessage)
@@ -89,11 +91,13 @@ func TestDetectorUsesExplicitJSONObjectMode(t *testing.T) {
 		}, nil
 	})}
 	result := detector.DetectCapabilities(context.Background(), ports.ProviderCredentials{
-		BaseURL:    "https://provider.example.test/v1",
-		APIKey:     []byte("synthetic-key"),
-		Model:      "synthetic-model",
-		OutputMode: ports.ProviderOutputModeJSONObject,
-		Version:    1,
+		BaseURL:         "https://provider.example.test/v1",
+		APIKey:          []byte("synthetic-key"),
+		Model:           "synthetic-model",
+		OutputMode:      ports.ProviderOutputModeJSONObject,
+		TemperatureMode: ports.ProviderTemperatureZero,
+		ThinkingMode:    ports.ProviderThinkingProviderDefault,
+		Version:         1,
 	})
 	if !result.Passed {
 		t.Fatalf("JSON object detection failed: %s", result.SafeMessage)
@@ -113,12 +117,14 @@ func TestDetectorClassifiesAuthenticationFailure(t *testing.T) {
 		}, nil
 	})}
 	result := detector.DetectCapabilities(context.Background(), ports.ProviderCredentials{
-		BaseURL:    "https://provider.example.test/v1",
-		APIKey:     []byte("wrong"),
-		Model:      "synthetic-model",
-		OutputMode: ports.ProviderOutputModeJSONSchema,
+		BaseURL:         "https://provider.example.test/v1",
+		APIKey:          []byte("wrong"),
+		Model:           "synthetic-model",
+		OutputMode:      ports.ProviderOutputModeJSONSchema,
+		TemperatureMode: ports.ProviderTemperatureZero,
+		ThinkingMode:    ports.ProviderThinkingProviderDefault,
 	})
-	if result.Passed || result.SafeMessage != "Provider 认证失败" {
+	if result.Passed || result.SafeMessage != "Provider 认证失败（HTTP 401）" {
 		t.Fatalf("result = %#v", result)
 	}
 }
@@ -139,10 +145,12 @@ func TestDetectorRejectsProviderTransportContractViolation(t *testing.T) {
 		}, nil
 	})}
 	result := detector.DetectCapabilities(context.Background(), ports.ProviderCredentials{
-		BaseURL:    "https://provider.example.test/v1",
-		APIKey:     []byte("synthetic-key"),
-		Model:      "synthetic-model",
-		OutputMode: ports.ProviderOutputModeJSONSchema,
+		BaseURL:         "https://provider.example.test/v1",
+		APIKey:          []byte("synthetic-key"),
+		Model:           "synthetic-model",
+		OutputMode:      ports.ProviderOutputModeJSONSchema,
+		TemperatureMode: ports.ProviderTemperatureZero,
+		ThinkingMode:    ports.ProviderThinkingProviderDefault,
 	})
 	if result.Passed || result.SafeMessage != "Provider 结构化输出不符合当前传输契约" {
 		t.Fatalf("result = %#v", result)

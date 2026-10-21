@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import AppIcon from '../../components/AppIcon.vue'
 import { ApiError, api, type ProviderConfig } from '../../data/client'
+import { defaultSampling, suggestSampling } from './providerPresets'
 
 const items = ref<ProviderConfig[]>([])
 const loading = ref(true)
@@ -15,6 +16,16 @@ const baseUrl = ref('')
 const model = ref('')
 const apiKey = ref('')
 const outputMode = ref<ProviderConfig['output_mode']>('json_schema')
+const temperatureMode = ref<ProviderConfig['temperature_mode']>(defaultSampling.temperature_mode)
+const thinkingMode = ref<ProviderConfig['thinking_mode']>(defaultSampling.thinking_mode)
+// 管理员亲手选过温度或深度推理之后，就不再随接口地址改动；编辑已有配置时
+// 回填的是它自己存的值，同样不改。
+const samplingChosen = ref(false)
+const thinkingLabels: Record<ProviderConfig['thinking_mode'], string> = {
+  provider_default: '推理由模型决定',
+  enable_thinking_false: '已关闭深度推理',
+  thinking_type_disabled: '已关闭深度推理',
+}
 const capabilityLabels: Record<ProviderConfig['capability_status'], string> = {
   pending: '待检测',
   passed: '检测通过',
@@ -47,16 +58,40 @@ function resetForm() {
   baseUrl.value = ''
   model.value = ''
   outputMode.value = 'json_schema'
+  temperatureMode.value = defaultSampling.temperature_mode
+  thinkingMode.value = defaultSampling.thinking_mode
+  samplingChosen.value = false
 }
+
+watch(baseUrl, (value) => {
+  if (editing.value || samplingChosen.value) return
+  const suggested = suggestSampling(value)
+  temperatureMode.value = suggested.temperature_mode
+  thinkingMode.value = suggested.thinking_mode
+})
 
 function startEdit(item: ProviderConfig) {
   editing.value = item
   baseUrl.value = item.base_url
   model.value = item.model
   outputMode.value = item.output_mode
+  temperatureMode.value = item.temperature_mode
+  thinkingMode.value = item.thinking_mode
+  samplingChosen.value = true
   apiKey.value = ''
   error.value = ''
   document.getElementById('provider-form-title')?.scrollIntoView({ block: 'nearest' })
+}
+
+function connection() {
+  return {
+    base_url: baseUrl.value,
+    api_key: apiKey.value,
+    model: model.value,
+    output_mode: outputMode.value,
+    temperature_mode: temperatureMode.value,
+    thinking_mode: thinkingMode.value,
+  }
 }
 
 async function submit() {
@@ -64,23 +99,12 @@ async function submit() {
   error.value = ''
   try {
     if (editing.value) {
-      const updated = await api.updateProvider(
-        editing.value.id,
-        baseUrl.value,
-        apiKey.value,
-        model.value,
-        outputMode.value,
-      )
+      const updated = await api.updateProvider(editing.value.id, connection())
       // 编辑会停用该配置，其他配置的启用状态不受影响。
       replace(updated)
       resetForm()
     } else {
-      const created = await api.createProvider(
-        baseUrl.value,
-        apiKey.value,
-        model.value,
-        outputMode.value,
-      )
+      const created = await api.createProvider(connection())
       items.value.unshift(created)
       resetForm()
     }
@@ -232,6 +256,8 @@ onMounted(() => void load())
                 <span>{{
                   item.output_mode === 'json_schema' ? '严格结构化输出' : 'JSON 对象输出'
                 }}</span>
+                <span>{{ item.temperature_mode === 'zero' ? '温度 0' : '温度由模型决定' }}</span>
+                <span>{{ thinkingLabels[item.thinking_mode] }}</span>
                 <span :title="item.safe_fingerprint"
                   >指纹 {{ shortFingerprint(item.safe_fingerprint) }}</span
                 >
@@ -318,6 +344,38 @@ onMounted(() => void load())
           >
           <p id="provider-mode-note" class="form-note">
             按供应商支持的能力选择；两种模式都会在本地校验，系统不会自动切换。
+          </p>
+          <label class="field-stack"
+            ><span>采样温度 <small>Temperature</small></span
+            ><select
+              v-model="temperatureMode"
+              class="select"
+              aria-describedby="provider-sampling-note"
+              @change="samplingChosen = true"
+            >
+              <option value="zero">固定为 0（推荐，每次识别结果最一致）</option>
+              <option value="provider_default">不指定，由模型决定</option>
+            </select></label
+          >
+          <label class="field-stack"
+            ><span>深度推理 <small>Thinking</small></span
+            ><select
+              v-model="thinkingMode"
+              class="select"
+              aria-describedby="provider-sampling-note"
+              @change="samplingChosen = true"
+            >
+              <option value="enable_thinking_false">
+                关闭：发送 enable_thinking = false（阿里云百炼等）
+              </option>
+              <option value="thinking_type_disabled">
+                关闭：发送 thinking.type = disabled（Kimi、智谱等）
+              </option>
+              <option value="provider_default">不指定，由模型决定</option>
+            </select></label
+          >
+          <p id="provider-sampling-note" class="form-note">
+            识别只需照抄票面，关闭深度推理更快也更稳。填好接口地址后会按常见供应商预选这两项；有的模型锁死了温度、传0会被拒绝，只能思考的模型（如kimi-k3、glm-5.3）关不掉推理。检测会说明供应商拒绝的原因，按提示改选即可，系统不会自动切换。
           </p>
           <label class="field-stack"
             ><span>接口密钥 <small>API Key</small></span

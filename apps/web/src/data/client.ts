@@ -87,6 +87,11 @@ export type AllocationTargetPage = components['schemas']['AllocationTargetPage']
 export type AllocationAdjustmentRequest = components['schemas']['AllocationAdjustmentRequest']
 export type AllocationAdjustmentResult = components['schemas']['AllocationAdjustmentResult']
 export type ProviderConfig = components['schemas']['ProviderConfig']
+// 新建与编辑共用的连接参数。编辑时 api_key 留空表示沿用已保存的密钥。
+export type ProviderConnection = Pick<
+  ProviderConfig,
+  'base_url' | 'model' | 'output_mode' | 'temperature_mode' | 'thinking_mode'
+> & { api_key: string }
 export type ChatPlatform = components['schemas']['ChatPlatform']
 export type ChatBinding = components['schemas']['ChatBinding']
 export type ChatBindingCode = components['schemas']['ChatBindingCode']
@@ -743,27 +748,16 @@ export const api = {
   providerConfigs(): Promise<{ items: ProviderConfig[] }> {
     return request('/provider-configs')
   },
-  createProvider(
-    baseUrl: string,
-    apiKey: string,
-    model: string,
-    outputMode: ProviderConfig['output_mode'],
-  ): Promise<ProviderConfig> {
+  createProvider(connection: ProviderConnection): Promise<ProviderConfig> {
     return request('/provider-configs', {
       method: 'POST',
-      body: JSON.stringify({ base_url: baseUrl, api_key: apiKey, model, output_mode: outputMode }),
+      body: JSON.stringify(connection),
     })
   },
-  updateProvider(
-    id: string,
-    baseUrl: string,
-    apiKey: string,
-    model: string,
-    outputMode: ProviderConfig['output_mode'],
-  ): Promise<ProviderConfig> {
+  updateProvider(id: string, connection: ProviderConnection): Promise<ProviderConfig> {
     return request(`/provider-configs/${encodeURIComponent(id)}`, {
       method: 'PUT',
-      body: JSON.stringify({ base_url: baseUrl, api_key: apiKey, model, output_mode: outputMode }),
+      body: JSON.stringify(connection),
     })
   },
   deleteProvider(id: string): Promise<void> {

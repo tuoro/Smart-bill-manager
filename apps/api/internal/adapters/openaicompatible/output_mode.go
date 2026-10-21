@@ -36,3 +36,34 @@ func outputContract(mode string, providerSchema any, includeJSONObjectSchema boo
 		return nil, "", errors.New("unsupported Provider output mode")
 	}
 }
+
+// applyTemperature 按配置的显式选择决定是否发送 temperature。provider_default
+// 不发送，交给锁死了温度的模型自己的默认值；未知值不猜，直接报错。
+func applyTemperature(requestBody map[string]any, mode string) error {
+	switch mode {
+	case ports.ProviderTemperatureZero:
+		requestBody["temperature"] = 0
+		return nil
+	case ports.ProviderTemperatureProviderDefault:
+		return nil
+	default:
+		return errors.New("unsupported Provider temperature mode")
+	}
+}
+
+// applyThinking 按配置的显式选择发送关闭深度推理的参数。两种写法互不混发：
+// 有的接口收到不认识的参数会直接拒绝。
+func applyThinking(requestBody map[string]any, mode string) error {
+	switch mode {
+	case ports.ProviderThinkingProviderDefault:
+		return nil
+	case ports.ProviderThinkingEnableFalse:
+		requestBody["enable_thinking"] = false
+		return nil
+	case ports.ProviderThinkingTypeDisabled:
+		requestBody["thinking"] = map[string]any{"type": "disabled"}
+		return nil
+	default:
+		return errors.New("unsupported Provider thinking mode")
+	}
+}

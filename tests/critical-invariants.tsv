@@ -284,3 +284,14 @@ chat-no-half-decided-plan	多选候选后一笔没分就「够了」被拦下，
 chat-command-words-not-values	子步骤里「继续」「处理」「保存」等命令词只提示，绝不写进字段值或票面原文	./internal/application/chatdialogue	TestCommandWordsAreNeverTakenAsFieldValues
 chat-connector-detect-active	已启用的机器人检测失败时一并停用并记下原因，不因表约束报 500	./internal/application/chatconnectors	TestFailedDetectionOnAnActiveRobotDeactivatesIt
 chat-stream-server-disconnect	服务端要求断开时立即重连，不计入退避	./internal/adapters/dingtalk	TestServerRequestedDisconnectReconnectsWithoutBackoff
+provider-temperature-mode	检测请求按配置决定温度：zero 发 0，provider_default 不含 temperature 字段	./internal/adapters/openaicompatible	TestDetectorSendsTemperatureOnlyWhenConfigured
+provider-temperature-mode	识别请求与检测同一口径：provider_default 不发 temperature，两种请求哈希不同	./internal/adapters/openaicompatible	TestBillExtractionOmitsTemperatureWhenProviderDecides
+provider-temperature-mode	Worker 把库里的采样温度与深度推理原样交给模型调用	./internal/application/processing	TestWorkerPassesTheConfiguredSamplingSettingsToTheModelCall
+provider-temperature-mode	HTTP 省略按 zero、未知值拒收；改温度后检测归零、停用、指纹变化并落库	./internal/transport/httpapi	TestProviderTemperatureModeIsExplicitAndResetsDetection
+provider-temperature-mode	服务层只认显式的温度与推理取值，留空、「自动」或品牌名在新建与编辑时都拒收	./internal/application/providers	TestProviderInputAndPermissionBoundaries
+provider-detection-diagnostics	检测被拒时显示 HTTP 状态与供应商原文，回显的密钥抹掉，认证失败不带原文	./internal/adapters/openaicompatible	TestDetectorShowsTheProvidersOwnRejectionReason
+provider-detection-diagnostics	网络失败区分域名、代理、拒绝连接与超时，其余不展示底层原文	./internal/adapters/openaicompatible	TestDetectorNamesTheNetworkLayerThatFailed
+provider-detection-diagnostics	不受信任的 TLS 证书经真实握手报为证书校验失败	./internal/adapters/openaicompatible	TestDetectorReportsUntrustedCertificate
+provider-thinking-mode	检测请求只发配置选中的那一种关闭推理参数，两种写法绝不混发，provider_default 都不发	./internal/adapters/openaicompatible	TestDetectorSendsOnlyTheConfiguredThinkingParameter
+provider-thinking-mode	识别请求与检测同一口径，三种设置的请求哈希各不相同	./internal/adapters/openaicompatible	TestBillExtractionSendsOnlyTheConfiguredThinkingParameter
+provider-thinking-mode	HTTP 省略为 provider_default、未知值拒收；改推理后检测归零、指纹变化并落库	./internal/transport/httpapi	TestProviderThinkingModeIsExplicitAndResetsDetection

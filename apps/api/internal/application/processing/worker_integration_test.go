@@ -189,6 +189,29 @@ func TestWorkerMarksNonRetryableProviderFailure(t *testing.T) {
 	}
 }
 
+// 采样温度与深度推理是检测时验过的配置的一部分，识别时必须按库里那一项发请求；
+// 漏传会让选了「由模型决定」的配置在真正识别时仍然发 0、被锁死温度的模型拒绝，
+// 或让选了关闭深度推理的配置照样开着思考。
+func TestWorkerPassesTheConfiguredSamplingSettingsToTheModelCall(t *testing.T) {
+	fixture := newWorkerFixture(t)
+	if _, err := fixture.store.DB().Exec(`UPDATE provider_configs SET temperature_mode = 'provider_default', thinking_mode = 'thinking_type_disabled' WHERE tenant_id = ?`,
+		fixture.tenant.TenantID); err != nil {
+		t.Fatal(err)
+	}
+	var seen ports.ProviderCredentials
+	worker := fixture.worker(t, fakeExtractor{seen: &seen, execute: func(context.Context) (ports.BillExtractionResult, error) {
+		return ports.BillExtractionResult{}, &ports.ProviderCallError{
+			Code: "provider_invalid_response", SafeMessage: "Provider 拒绝了账单提取请求", Retryable: false,
+		}
+	}})
+	if err := worker.ProcessOne(context.Background(), fixture.job); err != nil {
+		t.Fatal(err)
+	}
+	if seen.TemperatureMode != ports.ProviderTemperatureProviderDefault || seen.ThinkingMode != ports.ProviderThinkingTypeDisabled {
+		t.Fatalf("worker passed temperature/thinking %q/%q", seen.TemperatureMode, seen.ThinkingMode)
+	}
+}
+
 func TestWorkerPersistsSafeProviderDiagnosticCode(t *testing.T) {
 	fixture := newWorkerFixture(t)
 	const safeMessage = "结构化输出不符合当前 Provider 传输契约；诊断[stage=provider_schema; violations=/fields/0/value#type]"
@@ -483,6 +506,8 @@ func newWorkerFixture(t *testing.T) workerFixture {
 			ID: providerID, TenantID: tenantID, BaseURL: "https://provider.example/v1",
 			EncryptedAPIKey: []byte("encrypted-test-key"), Model: "test-model",
 			OutputMode:       ports.ProviderOutputModeJSONSchema,
+			TemperatureMode:  ports.ProviderTemperatureZero,
+			ThinkingMode:     ports.ProviderThinkingProviderDefault,
 			CapabilityStatus: "passed", Active: true, Version: 1,
 			CapabilitySchemaVersion: "bill-visible-text-provider/2",
 			CapabilitySchemaSHA256:  strings.Repeat("c", 64),
@@ -555,15 +580,20 @@ func (fakeCipher) Fingerprint(...[]byte) string         { return "test-fingerpri
 
 type fakeExtractor struct {
 	execute func(context.Context) (ports.BillExtractionResult, error)
+	// seen 非空时记下 Worker 交来的凭据，用来核对配置项是否原样传到了模型调用。
+	seen *ports.ProviderCredentials
 }
 
 func (fakeExtractor) ProviderSchemaIdentity() ports.ProviderSchemaIdentity {
 	return ports.ProviderSchemaIdentity{Version: "bill-visible-text-provider/2", SHA256: strings.Repeat("c", 64)}
 }
 
-func (f fakeExtractor) Prepare(_ ports.ProviderCredentials, pages []ports.PageImage) (ports.PreparedBillExtraction, error) {
+func (f fakeExtractor) Prepare(credentials ports.ProviderCredentials, pages []ports.PageImage) (ports.PreparedBillExtraction, error) {
 	if len(pages) != 1 || pages[0].PageNumber != 1 || len(pages[0].Data) == 0 {
 		return nil, domain.ErrInvalidInput
+	}
+	if f.seen != nil {
+		*f.seen = credentials
 	}
 	return fakePrepared{execute: f.execute}, nil
 }

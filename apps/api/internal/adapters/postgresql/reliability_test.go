@@ -169,8 +169,10 @@ func TestProviderActivationRequiresSchemaIdentity(t *testing.T) {
 	config := ports.ProviderConfig{
 		ID: "provider", TenantID: owner.TenantID, BaseURL: "https://provider.example/v1",
 		EncryptedAPIKey: []byte("encrypted"), Model: "model", CapabilityStatus: "passed",
-		OutputMode: ports.ProviderOutputModeJSONSchema,
-		Active:     true, Version: 1, SafeFingerprint: "fingerprint",
+		OutputMode:      ports.ProviderOutputModeJSONSchema,
+		TemperatureMode: ports.ProviderTemperatureZero,
+		ThinkingMode:    ports.ProviderThinkingProviderDefault,
+		Active:          true, Version: 1, SafeFingerprint: "fingerprint",
 		CreatedByUserID: owner.UserID, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := store.WithinTransaction(ctx, func(transaction ports.Transaction) error {
@@ -224,6 +226,8 @@ func TestExpiredLeaseIsRecoveredAndRunningAIRunIsClosed(t *testing.T) {
 			ID: "provider", TenantID: owner.TenantID, BaseURL: "https://provider.example/v1",
 			EncryptedAPIKey: []byte("encrypted"), Model: "model", CapabilityStatus: "passed",
 			OutputMode:              ports.ProviderOutputModeJSONSchema,
+			TemperatureMode:         ports.ProviderTemperatureZero,
+			ThinkingMode:            ports.ProviderThinkingProviderDefault,
 			CapabilitySchemaVersion: "bill-visible-text-provider/2", CapabilitySchemaSHA256: fmt.Sprintf("%064x", 1),
 			Version: 1, SafeFingerprint: "fingerprint", CreatedByUserID: owner.UserID, CreatedAt: now, UpdatedAt: now,
 		}); err != nil {

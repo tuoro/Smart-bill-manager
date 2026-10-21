@@ -157,7 +157,7 @@ func readDocumentPages(ctx context.Context, queryer allocationQueryer, tenantID,
 
 func (s *Store) GetActiveProviderConfig(ctx context.Context, tenantID string) (ports.ProviderConfig, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, tenant_id, base_url, encrypted_api_key, model, output_mode, capability_status,
+		SELECT id, tenant_id, base_url, encrypted_api_key, model, output_mode, temperature_mode, thinking_mode, capability_status,
 		       capability_checked_at, coalesce(capability_safe_message, ''),
 		       coalesce(capability_schema_version, ''), coalesce(capability_schema_sha256, ''),
 		       active, version, safe_fingerprint, created_by_user_id, created_at, updated_at

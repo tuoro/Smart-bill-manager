@@ -13,11 +13,13 @@ import (
 )
 
 type CreateInput struct {
-	Tenant     domain.TenantContext
-	BaseURL    string
-	APIKey     []byte
-	Model      string
-	OutputMode string
+	Tenant          domain.TenantContext
+	BaseURL         string
+	APIKey          []byte
+	Model           string
+	OutputMode      string
+	TemperatureMode string
+	ThinkingMode    string
 }
 
 type Service struct {
@@ -48,6 +50,14 @@ func (s Service) Create(ctx context.Context, input CreateInput) (ports.ProviderC
 	if err != nil {
 		return ports.ProviderConfig{}, err
 	}
+	temperatureMode, err := normalizeTemperatureMode(input.TemperatureMode)
+	if err != nil {
+		return ports.ProviderConfig{}, err
+	}
+	thinkingMode, err := normalizeThinkingMode(input.ThinkingMode)
+	if err != nil {
+		return ports.ProviderConfig{}, err
+	}
 	if err := validateAPIKey(input.APIKey); err != nil {
 		return ports.ProviderConfig{}, err
 	}
@@ -71,6 +81,8 @@ func (s Service) Create(ctx context.Context, input CreateInput) (ports.ProviderC
 		EncryptedAPIKey:  encrypted,
 		Model:            model,
 		OutputMode:       outputMode,
+		TemperatureMode:  temperatureMode,
+		ThinkingMode:     thinkingMode,
 		CapabilityStatus: "pending",
 		Active:           false,
 		Version:          1,
@@ -78,6 +90,8 @@ func (s Service) Create(ctx context.Context, input CreateInput) (ports.ProviderC
 			[]byte(baseURL),
 			[]byte(model),
 			[]byte(outputMode),
+			[]byte(temperatureMode),
+			[]byte(thinkingMode),
 			[]byte(providerSchema.Version),
 			[]byte(providerSchema.SHA256),
 			input.APIKey,
@@ -119,6 +133,8 @@ func (s Service) Detect(
 		APIKey:                  apiKey,
 		Model:                   config.Model,
 		OutputMode:              config.OutputMode,
+		TemperatureMode:         config.TemperatureMode,
+		ThinkingMode:            config.ThinkingMode,
 		Version:                 config.Version,
 		CapabilitySchemaVersion: providerSchema.Version,
 		CapabilitySchemaSHA256:  providerSchema.SHA256,
@@ -209,11 +225,13 @@ func (s Service) List(ctx context.Context, tenant domain.TenantContext) ([]ports
 }
 
 type UpdateInput struct {
-	Tenant     domain.TenantContext
-	ConfigID   string
-	BaseURL    string
-	Model      string
-	OutputMode string
+	Tenant          domain.TenantContext
+	ConfigID        string
+	BaseURL         string
+	Model           string
+	OutputMode      string
+	TemperatureMode string
+	ThinkingMode    string
 	// 留空表示沿用已保存的密钥。密钥从不回显，所以「只改模型名」不该逼着用户
 	// 再找一遍 key。
 	APIKey    []byte
@@ -230,6 +248,14 @@ func (s Service) Update(ctx context.Context, input UpdateInput) (ports.ProviderC
 		return ports.ProviderConfig{}, domain.ErrInvalidInput
 	}
 	baseURL, model, outputMode, err := normalizeConnection(input.BaseURL, input.Model, input.OutputMode)
+	if err != nil {
+		return ports.ProviderConfig{}, err
+	}
+	temperatureMode, err := normalizeTemperatureMode(input.TemperatureMode)
+	if err != nil {
+		return ports.ProviderConfig{}, err
+	}
+	thinkingMode, err := normalizeThinkingMode(input.ThinkingMode)
 	if err != nil {
 		return ports.ProviderConfig{}, err
 	}
@@ -272,10 +298,14 @@ func (s Service) Update(ctx context.Context, input UpdateInput) (ports.ProviderC
 		EncryptedAPIKey: encrypted,
 		Model:           model,
 		OutputMode:      outputMode,
+		TemperatureMode: temperatureMode,
+		ThinkingMode:    thinkingMode,
 		SafeFingerprint: s.cipher.Fingerprint(
 			[]byte(baseURL),
 			[]byte(model),
 			[]byte(outputMode),
+			[]byte(temperatureMode),
+			[]byte(thinkingMode),
 			[]byte(providerSchema.Version),
 			[]byte(providerSchema.SHA256),
 			apiKey,
@@ -294,6 +324,8 @@ func (s Service) Update(ctx context.Context, input UpdateInput) (ports.ProviderC
 	config.BaseURL = baseURL
 	config.Model = model
 	config.OutputMode = outputMode
+	config.TemperatureMode = temperatureMode
+	config.ThinkingMode = thinkingMode
 	config.EncryptedAPIKey = encrypted
 	config.SafeFingerprint = command.SafeFingerprint
 	config.CapabilityStatus = "pending"
@@ -350,6 +382,28 @@ func normalizeConnection(rawBaseURL, rawModel, rawOutputMode string) (baseURL, m
 		return "", "", "", domain.NewRuleError("invalid_provider_output_mode", "输出模式必须是 json_schema 或 json_object", domain.ErrInvalidInput)
 	}
 	return baseURL, model, outputMode, nil
+}
+
+// normalizeTemperatureMode 只接受两种显式选择，不认「自动」：被供应商拒绝后换一种
+// 再试属于隐藏降级，检测必须如实失败并把原因告诉管理员。
+func normalizeTemperatureMode(raw string) (string, error) {
+	mode := strings.TrimSpace(raw)
+	if mode != ports.ProviderTemperatureZero && mode != ports.ProviderTemperatureProviderDefault {
+		return "", domain.NewRuleError("invalid_provider_temperature_mode", "采样温度必须是 zero 或 provider_default", domain.ErrInvalidInput)
+	}
+	return mode, nil
+}
+
+// normalizeThinkingMode 只接受三种显式选择。存的是发哪个参数而不是哪家供应商，
+// 适配器照此发送，不按品牌猜。
+func normalizeThinkingMode(raw string) (string, error) {
+	mode := strings.TrimSpace(raw)
+	switch mode {
+	case ports.ProviderThinkingProviderDefault, ports.ProviderThinkingEnableFalse, ports.ProviderThinkingTypeDisabled:
+		return mode, nil
+	default:
+		return "", domain.NewRuleError("invalid_provider_thinking_mode", "深度推理必须是 provider_default、enable_thinking_false 或 thinking_type_disabled", domain.ErrInvalidInput)
+	}
 }
 
 func validateAPIKey(key []byte) error {

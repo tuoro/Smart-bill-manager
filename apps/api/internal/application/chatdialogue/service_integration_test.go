@@ -183,7 +183,7 @@ func newFixture(t *testing.T) fixture {
 	if err := store.WithinTransaction(ctx, func(tx ports.Transaction) error {
 		if err := tx.InsertProviderConfig(ctx, ports.ProviderConfig{
 			ID: providerID, TenantID: owner.TenantID, BaseURL: "https://provider.example/v1",
-			EncryptedAPIKey: encrypted, Model: "test-model", OutputMode: ports.ProviderOutputModeJSONSchema,
+			EncryptedAPIKey: encrypted, Model: "test-model", OutputMode: ports.ProviderOutputModeJSONSchema, TemperatureMode: ports.ProviderTemperatureZero, ThinkingMode: ports.ProviderThinkingProviderDefault,
 			CapabilityStatus: "passed", CapabilitySafeMessage: "passed",
 			CapabilitySchemaVersion: identity.Version, CapabilitySchemaSHA256: identity.SHA256,
 			Version: 1, SafeFingerprint: "test-fingerprint", CreatedByUserID: owner.UserID,

@@ -197,6 +197,8 @@ func (w *Worker) ProcessOne(parent context.Context, job ports.LeasedJob) error {
 		APIKey:                  apiKey,
 		Model:                   config.Model,
 		OutputMode:              config.OutputMode,
+		TemperatureMode:         config.TemperatureMode,
+		ThinkingMode:            config.ThinkingMode,
 		Version:                 config.Version,
 		CapabilitySchemaVersion: config.CapabilitySchemaVersion,
 		CapabilitySchemaSHA256:  config.CapabilitySchemaSHA256,

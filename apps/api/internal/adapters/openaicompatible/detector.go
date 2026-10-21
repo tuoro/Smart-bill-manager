@@ -106,8 +106,7 @@ func (d *Detector) DetectCapabilities(ctx context.Context, credentials ports.Pro
 		return failed("Provider 输出模式无效")
 	}
 	requestBody := map[string]any{
-		"model":       credentials.Model,
-		"temperature": 0,
+		"model": credentials.Model,
 		"messages": []any{
 			map[string]any{
 				"role":    "system",
@@ -129,6 +128,12 @@ func (d *Detector) DetectCapabilities(ctx context.Context, credentials ports.Pro
 		},
 		"response_format": responseFormat,
 	}
+	if err := applyTemperature(requestBody, credentials.TemperatureMode); err != nil {
+		return failed("Provider 采样温度设置无效")
+	}
+	if err := applyThinking(requestBody, credentials.ThinkingMode); err != nil {
+		return failed("Provider 深度推理设置无效")
+	}
 	payload, err := json.Marshal(requestBody)
 	if err != nil {
 		return failed("能力检测请求无法编码")
@@ -146,11 +151,12 @@ func (d *Detector) DetectCapabilities(ctx context.Context, credentials ports.Pro
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return failed("Provider 请求超时")
 		}
-		return failed("Provider 网络连接失败")
+		return failed(networkMessage(err))
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return failed(statusMessage(response.StatusCode))
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 64*1024))
+		return failed(rejectionMessage(response.StatusCode, body, credentials.APIKey))
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxProviderResponseBytes+1))
 	if err != nil || int64(len(body)) > maxProviderResponseBytes {

@@ -139,8 +139,7 @@ func (d *Detector) Prepare(
 		)
 	}
 	requestBody := map[string]any{
-		"model":       credentials.Model,
-		"temperature": 0,
+		"model": credentials.Model,
 		"messages": []any{
 			map[string]any{
 				"role":    "system",
@@ -149,6 +148,12 @@ func (d *Detector) Prepare(
 			map[string]any{"role": "user", "content": content},
 		},
 		"response_format": responseFormat,
+	}
+	if err := applyTemperature(requestBody, credentials.TemperatureMode); err != nil {
+		return nil, err
+	}
+	if err := applyThinking(requestBody, credentials.ThinkingMode); err != nil {
+		return nil, err
 	}
 	payload, err := json.Marshal(requestBody)
 	if err != nil {

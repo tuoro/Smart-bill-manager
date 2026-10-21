@@ -15,11 +15,11 @@ import (
 func (t transaction) InsertProviderConfig(ctx context.Context, config ports.ProviderConfig) error {
 	_, err := t.tx.ExecContext(ctx, `
 		INSERT INTO provider_configs (
-			id, tenant_id, base_url, encrypted_api_key, model, output_mode,
+			id, tenant_id, base_url, encrypted_api_key, model, output_mode, temperature_mode, thinking_mode,
 			capability_status, capability_schema_version, capability_schema_sha256,
 			active, version, safe_fingerprint,
 			created_by_user_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?)
 	`,
 		config.ID,
 		config.TenantID,
@@ -27,6 +27,8 @@ func (t transaction) InsertProviderConfig(ctx context.Context, config ports.Prov
 		config.EncryptedAPIKey,
 		config.Model,
 		config.OutputMode,
+		config.TemperatureMode,
+		config.ThinkingMode,
 		config.CapabilityStatus,
 		config.CapabilitySchemaVersion,
 		config.CapabilitySchemaSHA256,
@@ -115,7 +117,7 @@ func (t transaction) UpdateProviderConfig(ctx context.Context, command ports.Pro
 	updatedAt := command.UpdatedAt.UTC().Format(time.RFC3339Nano)
 	result, err := t.tx.ExecContext(ctx, `
 		UPDATE provider_configs
-		SET base_url = ?, encrypted_api_key = ?, model = ?, output_mode = ?, safe_fingerprint = ?,
+		SET base_url = ?, encrypted_api_key = ?, model = ?, output_mode = ?, temperature_mode = ?, thinking_mode = ?, safe_fingerprint = ?,
 		    capability_status = 'pending', capability_checked_at = NULL, capability_safe_message = NULL,
 		    capability_schema_version = NULL, capability_schema_sha256 = NULL,
 		    active = FALSE, updated_at = ?, version = version + 1
@@ -125,6 +127,8 @@ func (t transaction) UpdateProviderConfig(ctx context.Context, command ports.Pro
 		command.EncryptedAPIKey,
 		command.Model,
 		command.OutputMode,
+		command.TemperatureMode,
+		command.ThinkingMode,
 		command.SafeFingerprint,
 		updatedAt,
 		command.TenantID,
@@ -159,7 +163,7 @@ func (t transaction) UpdateProviderConfig(ctx context.Context, command ports.Pro
 
 func (s *Store) ListProviderConfigs(ctx context.Context, tenantID string) ([]ports.ProviderConfig, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, tenant_id, base_url, model, output_mode, capability_status,
+		SELECT id, tenant_id, base_url, model, output_mode, temperature_mode, thinking_mode, capability_status,
 		       capability_checked_at, coalesce(capability_safe_message, ''),
 		       coalesce(capability_schema_version, ''), coalesce(capability_schema_sha256, ''),
 		       active, version, safe_fingerprint, created_by_user_id, created_at, updated_at
@@ -187,7 +191,7 @@ func (s *Store) ListProviderConfigs(ctx context.Context, tenantID string) ([]por
 
 func (s *Store) GetProviderConfig(ctx context.Context, tenantID, configID string) (ports.ProviderConfig, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, tenant_id, base_url, encrypted_api_key, model, output_mode, capability_status,
+		SELECT id, tenant_id, base_url, encrypted_api_key, model, output_mode, temperature_mode, thinking_mode, capability_status,
 		       capability_checked_at, coalesce(capability_safe_message, ''),
 		       coalesce(capability_schema_version, ''), coalesce(capability_schema_sha256, ''),
 		       active, version, safe_fingerprint, created_by_user_id, created_at, updated_at
@@ -217,6 +221,8 @@ func scanProviderConfig(source scanner, includeSecret bool) (ports.ProviderConfi
 	destinations = append(destinations,
 		&config.Model,
 		&config.OutputMode,
+		&config.TemperatureMode,
+		&config.ThinkingMode,
 		&config.CapabilityStatus,
 		&checkedAt,
 		&config.CapabilitySafeMessage,

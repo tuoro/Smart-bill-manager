@@ -1358,7 +1358,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description 原地修改连接参数。保存后检测结果归零、配置停用、版本递增；api_key 留空则沿用已保存的密钥。 */
+        /** @description 原地修改连接参数（含采样温度与深度推理）。保存后检测结果归零、配置停用、版本递增；api_key 留空则沿用已保存的密钥。 */
         put: operations["updateProviderConfig"];
         post?: never;
         delete: operations["deleteProviderConfig"];
@@ -2662,6 +2662,10 @@ export interface components {
             model: string;
             /** @enum {string} */
             output_mode: "json_schema" | "json_object";
+            /** @enum {string} */
+            temperature_mode: "zero" | "provider_default";
+            /** @enum {string} */
+            thinking_mode: "provider_default" | "enable_thinking_false" | "thinking_type_disabled";
             /** @enum {string} */
             capability_status: "pending" | "passed" | "failed";
             /** Format: date-time */
@@ -5550,6 +5554,18 @@ export interface operations {
                     model: string;
                     /** @enum {string} */
                     output_mode: "json_schema" | "json_object";
+                    /**
+                     * @description zero 发送 temperature = 0；provider_default 不发送，用于锁死温度、传 0 会被拒绝的模型。省略按 zero。
+                     * @default zero
+                     * @enum {string}
+                     */
+                    temperature_mode?: "zero" | "provider_default";
+                    /**
+                     * @description 关闭深度推理时发哪个参数。enable_thinking_false 发送 enable_thinking = false；thinking_type_disabled 发送 thinking = {"type":"disabled"}；provider_default 都不发。省略按 provider_default，接口不按 Base URL 推断。
+                     * @default provider_default
+                     * @enum {string}
+                     */
+                    thinking_mode?: "provider_default" | "enable_thinking_false" | "thinking_type_disabled";
                 };
             };
         };
@@ -5634,6 +5650,18 @@ export interface operations {
                     model: string;
                     /** @enum {string} */
                     output_mode: "json_schema" | "json_object";
+                    /**
+                     * @description zero 发送 temperature = 0；provider_default 不发送，用于锁死温度、传 0 会被拒绝的模型。省略按 zero。
+                     * @default zero
+                     * @enum {string}
+                     */
+                    temperature_mode?: "zero" | "provider_default";
+                    /**
+                     * @description 关闭深度推理时发哪个参数。enable_thinking_false 发送 enable_thinking = false；thinking_type_disabled 发送 thinking = {"type":"disabled"}；provider_default 都不发。省略按 provider_default，接口不按 Base URL 推断。
+                     * @default provider_default
+                     * @enum {string}
+                     */
+                    thinking_mode?: "provider_default" | "enable_thinking_false" | "thinking_type_disabled";
                 };
             };
         };

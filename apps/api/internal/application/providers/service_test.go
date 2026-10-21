@@ -32,24 +32,67 @@ func TestProviderInputAndPermissionBoundaries(t *testing.T) {
 	owner := domain.TenantContext{TenantID: "tenant", UserID: "user", Role: domain.RoleOwner}
 	if _, err := service.Update(context.Background(), UpdateInput{
 		Tenant: owner, ConfigID: "config", BaseURL: "https://provider.example/v1", Model: "model",
-		OutputMode: ports.ProviderOutputModeJSONSchema,
+		OutputMode:      ports.ProviderOutputModeJSONSchema,
+		TemperatureMode: ports.ProviderTemperatureZero,
+		ThinkingMode:    ports.ProviderThinkingProviderDefault,
 	}); !errors.Is(err, domain.ErrInvalidInput) {
 		t.Fatalf("update without request id error = %v", err)
 	}
 	if _, err := service.Update(context.Background(), UpdateInput{
 		Tenant: owner, ConfigID: "config", BaseURL: "not-a-url", Model: "model",
-		OutputMode: ports.ProviderOutputModeJSONSchema, RequestID: "request",
+		OutputMode: ports.ProviderOutputModeJSONSchema, TemperatureMode: ports.ProviderTemperatureZero, ThinkingMode: ports.ProviderThinkingProviderDefault, RequestID: "request",
 	}); err == nil {
 		t.Fatal("invalid update URL accepted")
 	}
+	zero, none := ports.ProviderTemperatureZero, ports.ProviderThinkingProviderDefault
 	for _, input := range []CreateInput{
-		{Tenant: owner, BaseURL: "not-a-url", APIKey: []byte("key"), Model: "model", OutputMode: ports.ProviderOutputModeJSONSchema},
-		{Tenant: owner, BaseURL: "https://provider.example/v1", APIKey: []byte("key"), Model: "", OutputMode: ports.ProviderOutputModeJSONSchema},
-		{Tenant: owner, BaseURL: "https://provider.example/v1", APIKey: nil, Model: "model", OutputMode: ports.ProviderOutputModeJSONSchema},
-		{Tenant: owner, BaseURL: "https://provider.example/v1", APIKey: []byte("key"), Model: "model", OutputMode: "automatic"},
+		{Tenant: owner, BaseURL: "not-a-url", APIKey: []byte("key"), Model: "model", OutputMode: ports.ProviderOutputModeJSONSchema, TemperatureMode: zero, ThinkingMode: none},
+		{Tenant: owner, BaseURL: "https://provider.example/v1", APIKey: []byte("key"), Model: "", OutputMode: ports.ProviderOutputModeJSONSchema, TemperatureMode: zero, ThinkingMode: none},
+		{Tenant: owner, BaseURL: "https://provider.example/v1", APIKey: nil, Model: "model", OutputMode: ports.ProviderOutputModeJSONSchema, TemperatureMode: zero, ThinkingMode: none},
+		{Tenant: owner, BaseURL: "https://provider.example/v1", APIKey: []byte("key"), Model: "model", OutputMode: "automatic", TemperatureMode: zero, ThinkingMode: none},
 	} {
 		if _, err := service.Create(context.Background(), input); err == nil {
 			t.Fatalf("invalid provider input accepted: %#v", input)
+		}
+	}
+	// 采样温度只有两种显式选择；「自动」或留空都不认，避免被拒绝后悄悄换一种再试。
+	for _, mode := range []string{"", "auto", "0", "PROVIDER_DEFAULT"} {
+		create := CreateInput{
+			Tenant: owner, BaseURL: "https://provider.example/v1", APIKey: []byte("key"), Model: "model",
+			OutputMode: ports.ProviderOutputModeJSONSchema, TemperatureMode: mode, ThinkingMode: none,
+		}
+		update := UpdateInput{
+			Tenant: owner, ConfigID: "config", BaseURL: "https://provider.example/v1", Model: "model",
+			OutputMode: ports.ProviderOutputModeJSONSchema, TemperatureMode: mode, ThinkingMode: none, RequestID: "request",
+		}
+		for name, err := range map[string]error{
+			"create": func() error { _, err := service.Create(context.Background(), create); return err }(),
+			"update": func() error { _, err := service.Update(context.Background(), update); return err }(),
+		} {
+			var rule *domain.RuleError
+			if !errors.As(err, &rule) || rule.Code != "invalid_provider_temperature_mode" {
+				t.Fatalf("%s with temperature mode %q error = %v", name, mode, err)
+			}
+		}
+	}
+	// 深度推理同样只认三种显式选择：存的是发哪个参数，不接受品牌名或「自动」。
+	for _, mode := range []string{"", "auto", "off", "kimi", "ENABLE_THINKING_FALSE"} {
+		create := CreateInput{
+			Tenant: owner, BaseURL: "https://provider.example/v1", APIKey: []byte("key"), Model: "model",
+			OutputMode: ports.ProviderOutputModeJSONSchema, TemperatureMode: zero, ThinkingMode: mode,
+		}
+		update := UpdateInput{
+			Tenant: owner, ConfigID: "config", BaseURL: "https://provider.example/v1", Model: "model",
+			OutputMode: ports.ProviderOutputModeJSONSchema, TemperatureMode: zero, ThinkingMode: mode, RequestID: "request",
+		}
+		for name, err := range map[string]error{
+			"create": func() error { _, err := service.Create(context.Background(), create); return err }(),
+			"update": func() error { _, err := service.Update(context.Background(), update); return err }(),
+		} {
+			var rule *domain.RuleError
+			if !errors.As(err, &rule) || rule.Code != "invalid_provider_thinking_mode" {
+				t.Fatalf("%s with thinking mode %q error = %v", name, mode, err)
+			}
 		}
 	}
 }

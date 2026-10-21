@@ -471,6 +471,8 @@ async function configureProvider(page: Page, state: RuntimeState) {
     base_url: environment.providerBaseURL,
     model: environment.model,
     output_mode: 'json_schema',
+    temperature_mode: 'zero',
+    thinking_mode: 'provider_default',
     capability_status: 'passed',
     active: true,
   })

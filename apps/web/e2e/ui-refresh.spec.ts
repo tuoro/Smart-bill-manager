@@ -154,6 +154,8 @@ test.describe('全站视觉：收件箱与 AI 配置纯合成隔离验收', () =
     await page.getByRole('button', { name: '创建待检测配置' }).click()
     const card = providerCard(page, 1)
     await expect(card).toContainText('待检测')
+    await expect(card).toContainText('温度由模型决定')
+    await expect(card).toContainText('已关闭深度推理')
     await expect(page.getByLabel('API Key')).toHaveValue('')
     await expect(card.getByRole('button', { name: '激活', exact: true })).toBeDisabled()
     expect(state.operations).toEqual(['create'])
@@ -165,6 +167,30 @@ test.describe('全站视觉：收件箱与 AI 配置纯合成隔离验收', () =
     await expect(card).toContainText('使用中')
     await expect(card.getByRole('button', { name: '激活', exact: true })).toBeDisabled()
     expect(state.operations).toEqual(['create', 'detect', 'activate'])
+    expect(state.unexpectedRequests).toEqual([])
+    expect(state.pageErrors).toEqual([])
+  })
+
+  test('AI 配置按接口地址预选温度与深度推理，手动选过后不再改', async ({ page }) => {
+    const state = await mockWorkspace(page)
+    await page.goto('/settings/ai')
+    const temperature = page.getByLabel('Temperature')
+    const thinking = page.getByLabel('Thinking')
+    await page.getByLabel('Base URL').fill('https://api.moonshot.cn/v1')
+    await expect(temperature).toHaveValue('provider_default')
+    await expect(thinking).toHaveValue('thinking_type_disabled')
+    await page.getByLabel('Base URL').fill('https://dashscope.aliyuncs.com/compatible-mode/v1')
+    await expect(temperature).toHaveValue('zero')
+    await expect(thinking).toHaveValue('enable_thinking_false')
+    // 没核实过的供应商不猜参数名。
+    await page.getByLabel('Base URL').fill('https://synthetic-provider.example.test/v1')
+    await expect(temperature).toHaveValue('zero')
+    await expect(thinking).toHaveValue('provider_default')
+    // 亲手选过之后，再改地址也不覆盖。
+    await thinking.selectOption('enable_thinking_false')
+    await page.getByLabel('Base URL').fill('https://api.moonshot.cn/v1')
+    await expect(thinking).toHaveValue('enable_thinking_false')
+    await expect(temperature).toHaveValue('zero')
     expect(state.unexpectedRequests).toEqual([])
     expect(state.pageErrors).toEqual([])
   })
@@ -227,6 +253,8 @@ test.describe('全站视觉：收件箱与 AI 配置纯合成隔离验收', () =
         api_key: '',
         model: 'synthetic-model-1-edited',
         output_mode: 'json_schema',
+        temperature_mode: 'zero',
+        thinking_mode: 'provider_default',
       },
     ])
     const edited = page.locator('.provider-list li').filter({ hasText: 'synthetic-model-1-edited' })
@@ -324,15 +352,20 @@ async function assertProviderForm(page: Page) {
     page.getByLabel('Base URL'),
     page.getByLabel('Model'),
     page.getByLabel('Output Mode'),
+    page.getByLabel('Temperature'),
+    page.getByLabel('Thinking'),
     page.getByLabel('API Key'),
   ]
   for (const control of controls) await expect(control).toBeVisible()
-  await expect(controls[3]!).toHaveAttribute('type', 'password')
+  await expect(controls[5]!).toHaveAttribute('type', 'password')
+  // 没填接口地址时不猜参数：温度 0、深度推理由模型决定，与此前的请求相同。
+  await expect(controls[3]!).toHaveValue('zero')
+  await expect(controls[4]!).toHaveValue('provider_default')
   const fields = page.locator('.provider-form-panel form').locator('input, select')
-  await expect(fields).toHaveCount(4)
+  await expect(fields).toHaveCount(6)
   expect(
     await fields.evaluateAll((elements) => elements.map((element) => element.tagName)),
-  ).toEqual(['INPUT', 'INPUT', 'SELECT', 'INPUT'])
+  ).toEqual(['INPUT', 'INPUT', 'SELECT', 'SELECT', 'SELECT', 'INPUT'])
   await controls[0]!.focus()
   for (const control of controls.slice(1)) {
     await page.keyboard.press('Tab')
@@ -346,6 +379,8 @@ async function fillProviderForm(page: Page) {
   await page.getByLabel('Base URL').fill('https://synthetic-provider.example.test/v1')
   await page.getByLabel('Model').fill('synthetic-model-1')
   await page.getByLabel('Output Mode').selectOption('json_object')
+  await page.getByLabel('Temperature').selectOption('provider_default')
+  await page.getByLabel('Thinking').selectOption('thinking_type_disabled')
   await page.getByLabel('API Key').fill(syntheticKey)
 }
 
@@ -371,6 +406,8 @@ function provider(
     base_url: 'https://synthetic-provider.example.test/v1',
     model: `synthetic-model-${suffix}`,
     output_mode: 'json_schema',
+    temperature_mode: 'zero',
+    thinking_mode: 'provider_default',
     capability_status: status,
     active,
     version: suffix,
@@ -486,11 +523,15 @@ async function mockWorkspace(page: Page) {
           base_url: string
           model: string
           output_mode: ProviderConfig['output_mode']
+          temperature_mode: ProviderConfig['temperature_mode']
+          thinking_mode: ProviderConfig['thinking_mode']
         }
         Object.assign(target, {
           base_url: body.base_url,
           model: body.model,
           output_mode: body.output_mode,
+          temperature_mode: body.temperature_mode,
+          thinking_mode: body.thinking_mode,
           capability_status: 'pending',
           active: false,
           version: target.version + 1,
@@ -525,8 +566,15 @@ async function mockWorkspace(page: Page) {
             api_key: syntheticKey,
             model: 'synthetic-model-1',
             output_mode: 'json_object',
+            temperature_mode: 'provider_default',
+            thinking_mode: 'thinking_type_disabled',
           })
-          const created = { ...provider('pending', 1), output_mode: 'json_object' as const }
+          const created = {
+            ...provider('pending', 1),
+            output_mode: 'json_object' as const,
+            temperature_mode: 'provider_default' as const,
+            thinking_mode: 'thinking_type_disabled' as const,
+          }
           state.providers.unshift(created)
           await route.fulfill({ status: 201, json: created })
           return

@@ -285,6 +285,16 @@ func TestBillExtractionPreparationBoundaries(t *testing.T) {
 			invalid.OutputMode = "unsupported"
 			return invalid
 		}(), pages: []ports.PageImage{validPage}},
+		{name: "unsupported-temperature-mode", credentials: func() ports.ProviderCredentials {
+			invalid := credentials
+			invalid.TemperatureMode = "auto"
+			return invalid
+		}(), pages: []ports.PageImage{validPage}},
+		{name: "unsupported-thinking-mode", credentials: func() ports.ProviderCredentials {
+			invalid := credentials
+			invalid.ThinkingMode = "off"
+			return invalid
+		}(), pages: []ports.PageImage{validPage}},
 		{name: "no-pages", credentials: credentials},
 		{name: "too-many-pages", credentials: credentials, pages: make([]ports.PageImage, 21)},
 		{name: "non-contiguous", credentials: credentials, pages: []ports.PageImage{{PageNumber: 2, MIME: "image/png", Data: []byte("image")}}},
@@ -296,6 +306,87 @@ func TestBillExtractionPreparationBoundaries(t *testing.T) {
 				t.Fatalf("invalid preparation %s accepted", test.name)
 			}
 		})
+	}
+}
+
+// 识别请求与能力检测同一口径：provider_default 不发送 temperature。请求哈希随之
+// 不同，AiRun 记下的哈希能区分两种配置发出的请求。
+func TestBillExtractionOmitsTemperatureWhenProviderDecides(t *testing.T) {
+	t.Parallel()
+	detector := testDetector(t)
+	pages := []ports.PageImage{{PageNumber: 1, MIME: "image/png", Data: []byte("synthetic-image"), SHA256: "hash"}}
+	var sent map[string]any
+	detector.client = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if err := json.NewDecoder(request.Body).Decode(&sent); err != nil {
+			t.Fatal(err)
+		}
+		return completionResponse(t, request, providerPaymentExtraction(), 10, 8), nil
+	})}
+	zero, err := detector.Prepare(testProviderCredentials(detector), pages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials := testProviderCredentials(detector)
+	credentials.TemperatureMode = ports.ProviderTemperatureProviderDefault
+	providerDecides, err := detector.Prepare(credentials, pages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if zero.RequestHash() == providerDecides.RequestHash() {
+		t.Fatal("request hash does not distinguish the temperature mode")
+	}
+	if _, err := providerDecides.Execute(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if value, present := sent["temperature"]; present {
+		t.Fatalf("temperature sent as %#v, want the field absent", value)
+	}
+}
+
+// 识别请求与检测同一口径地关闭深度推理；三种设置发出的请求哈希各不相同。
+func TestBillExtractionSendsOnlyTheConfiguredThinkingParameter(t *testing.T) {
+	t.Parallel()
+	detector := testDetector(t)
+	pages := []ports.PageImage{{PageNumber: 1, MIME: "image/png", Data: []byte("synthetic-image"), SHA256: "hash"}}
+	var sent map[string]any
+	detector.client = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		sent = nil
+		if err := json.NewDecoder(request.Body).Decode(&sent); err != nil {
+			t.Fatal(err)
+		}
+		return completionResponse(t, request, providerPaymentExtraction(), 10, 8), nil
+	})}
+	hashes := map[string]string{}
+	for _, mode := range []string{ports.ProviderThinkingProviderDefault, ports.ProviderThinkingEnableFalse, ports.ProviderThinkingTypeDisabled} {
+		credentials := testProviderCredentials(detector)
+		credentials.ThinkingMode = mode
+		prepared, err := detector.Prepare(credentials, pages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if previous, seen := hashes[prepared.RequestHash()]; seen {
+			t.Fatalf("%s and %s produce the same request hash", previous, mode)
+		}
+		hashes[prepared.RequestHash()] = mode
+		if _, err := prepared.Execute(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		_, enable := sent["enable_thinking"]
+		thinking, typed := sent["thinking"].(map[string]any)
+		switch mode {
+		case ports.ProviderThinkingProviderDefault:
+			if enable || typed {
+				t.Fatalf("%s sent thinking parameters: %#v", mode, sent)
+			}
+		case ports.ProviderThinkingEnableFalse:
+			if sent["enable_thinking"] != false || typed {
+				t.Fatalf("%s sent %#v / %#v", mode, sent["enable_thinking"], sent["thinking"])
+			}
+		case ports.ProviderThinkingTypeDisabled:
+			if enable || !typed || thinking["type"] != "disabled" || len(thinking) != 1 {
+				t.Fatalf("%s sent %#v / %#v", mode, sent["enable_thinking"], sent["thinking"])
+			}
+		}
 	}
 }
 
@@ -320,6 +411,8 @@ func testProviderCredentials(detector *Detector) ports.ProviderCredentials {
 		APIKey:                  []byte("key"),
 		Model:                   "model",
 		OutputMode:              ports.ProviderOutputModeJSONSchema,
+		TemperatureMode:         ports.ProviderTemperatureZero,
+		ThinkingMode:            ports.ProviderThinkingProviderDefault,
 		Version:                 1,
 		CapabilitySchemaVersion: identity.Version,
 		CapabilitySchemaSHA256:  identity.SHA256,

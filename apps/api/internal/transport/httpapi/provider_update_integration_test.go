@@ -95,3 +95,120 @@ func TestProviderUpdateResetsDetectionKeepsKeyAndIsTenantScoped(t *testing.T) {
 		t.Fatalf("audit events = %d", audits)
 	}
 }
+
+// 采样温度是显式的连接参数：省略按一直以来的 zero，不认识的值拒收；改成
+// provider_default 与改模型一样会让检测归零、配置停用、指纹变化，并真的落库。
+func TestProviderTemperatureModeIsExplicitAndResetsDetection(t *testing.T) {
+	f := newHTTPTestFixture(t)
+	defer f.store.Close()
+	owner := f.login(t, f.owner.TenantID)
+	connection := map[string]any{
+		"base_url": "https://api.moonshot.example/v1", "api_key": "synthetic-key",
+		"model": "vision-model", "output_mode": "json_object",
+	}
+	created := decodeMap(t, accountRequest(t, f, "POST", "/api/v1/provider-configs", connection, owner, true))
+	if created["temperature_mode"] != "zero" {
+		t.Fatalf("omitted temperature mode = %#v, want zero", created["temperature_mode"])
+	}
+	invalid := map[string]any{}
+	for key, value := range connection {
+		invalid[key] = value
+	}
+	invalid["temperature_mode"] = "auto"
+	rejected := accountRequest(t, f, "POST", "/api/v1/provider-configs", invalid, owner, true)
+	assertStatus(t, rejected, 400)
+	if !bytes.Contains(rejected.Body.Bytes(), []byte("invalid_provider_temperature_mode")) {
+		t.Fatalf("rejection = %s", rejected.Body.String())
+	}
+
+	id := asString(t, created["id"])
+	path := "/api/v1/provider-configs/" + id
+	assertStatus(t, f.request("POST", path+"/detect", nil, owner, true, ""), 200)
+	assertStatus(t, f.request("POST", path+"/activate", nil, owner, true, ""), 200)
+
+	edit := map[string]any{}
+	for key, value := range connection {
+		edit[key] = value
+	}
+	edit["temperature_mode"] = "provider_default"
+	updated := decodeMap(t, accountRequest(t, f, "PUT", path, edit, owner, true))
+	if updated["temperature_mode"] != "provider_default" || updated["capability_status"] != "pending" ||
+		updated["active"] != false || updated["safe_fingerprint"] == created["safe_fingerprint"] {
+		t.Fatalf("updated = %#v", updated)
+	}
+	var stored string
+	if err := f.store.DB().QueryRow(`SELECT temperature_mode FROM provider_configs WHERE id = ?`, id).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != "provider_default" {
+		t.Fatalf("stored temperature mode = %q", stored)
+	}
+	listed := decodeMap(t, f.request("GET", "/api/v1/provider-configs", nil, owner, false, ""))
+	items, _ := listed["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["temperature_mode"] != "provider_default" {
+		t.Fatalf("listed = %#v", listed)
+	}
+
+	// 编辑时省略也按 zero，与新建同一口径。其余参数和密钥都没变，所以改回
+	// zero 的指纹必须与新建时相同，而 provider_default 那一版必须不同——指纹
+	// 漏算温度时两者会撞上。
+	delete(edit, "temperature_mode")
+	reverted := decodeMap(t, accountRequest(t, f, "PUT", path, edit, owner, true))
+	if reverted["temperature_mode"] != "zero" || reverted["safe_fingerprint"] != created["safe_fingerprint"] ||
+		reverted["safe_fingerprint"] == updated["safe_fingerprint"] {
+		t.Fatalf("reverted = %#v, created fingerprint %v, provider_default fingerprint %v",
+			reverted, created["safe_fingerprint"], updated["safe_fingerprint"])
+	}
+}
+
+// 深度推理同样是显式连接参数：省略为 provider_default（与此前请求相同），
+// 不认识的值拒收；改成关闭后检测归零、指纹变化并落库。接口不按 Base URL 猜。
+func TestProviderThinkingModeIsExplicitAndResetsDetection(t *testing.T) {
+	f := newHTTPTestFixture(t)
+	defer f.store.Close()
+	owner := f.login(t, f.owner.TenantID)
+	connection := map[string]any{
+		"base_url": "https://dashscope.aliyuncs.example/compatible-mode/v1", "api_key": "synthetic-key",
+		"model": "vision-model", "output_mode": "json_object",
+	}
+	created := decodeMap(t, accountRequest(t, f, "POST", "/api/v1/provider-configs", connection, owner, true))
+	if created["thinking_mode"] != "provider_default" {
+		t.Fatalf("omitted thinking mode = %#v, want provider_default", created["thinking_mode"])
+	}
+	invalid := map[string]any{"thinking_mode": "off"}
+	for key, value := range connection {
+		invalid[key] = value
+	}
+	rejected := accountRequest(t, f, "POST", "/api/v1/provider-configs", invalid, owner, true)
+	assertStatus(t, rejected, 400)
+	if !bytes.Contains(rejected.Body.Bytes(), []byte("invalid_provider_thinking_mode")) {
+		t.Fatalf("rejection = %s", rejected.Body.String())
+	}
+
+	id := asString(t, created["id"])
+	path := "/api/v1/provider-configs/" + id
+	assertStatus(t, f.request("POST", path+"/detect", nil, owner, true, ""), 200)
+	assertStatus(t, f.request("POST", path+"/activate", nil, owner, true, ""), 200)
+	fingerprints := map[any]string{created["safe_fingerprint"]: "provider_default"}
+	for _, mode := range []string{"enable_thinking_false", "thinking_type_disabled"} {
+		edit := map[string]any{"thinking_mode": mode}
+		for key, value := range connection {
+			edit[key] = value
+		}
+		updated := decodeMap(t, accountRequest(t, f, "PUT", path, edit, owner, true))
+		if updated["thinking_mode"] != mode || updated["capability_status"] != "pending" || updated["active"] != false {
+			t.Fatalf("updated = %#v", updated)
+		}
+		if previous, seen := fingerprints[updated["safe_fingerprint"]]; seen {
+			t.Fatalf("%s shares a fingerprint with %s", mode, previous)
+		}
+		fingerprints[updated["safe_fingerprint"]] = mode
+		var stored string
+		if err := f.store.DB().QueryRow(`SELECT thinking_mode FROM provider_configs WHERE id = ?`, id).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored != mode {
+			t.Fatalf("stored thinking mode = %q, want %q", stored, mode)
+		}
+	}
+}

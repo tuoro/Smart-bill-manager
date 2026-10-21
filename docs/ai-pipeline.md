@@ -159,7 +159,7 @@ Trip 只表示一个单据可直接支持的整体行程。模型不生成标题
 - 缺少必填字段、业务区段冲突、发票算术冲突、Trip 日期倒置和 Evidence 缺失继续由 `document-claim/3` 校验。
 - 429、明确临时 5xx、网络中断以及 JSON/根 Schema 失败可按 `schema_validation_single_retry/1` 原样重试一次。
 - 字段级格式或业务失败不自动重试；重试不得改变图片、Prompt、Schema、模型或参数。
-- 每次 attempt 独立追加 AiRun，并冻结 ProviderConfig 安全指纹、模型、输出模式、全部契约版本、Provider Schema SHA-256、输入处理版本、token、耗时和安全失败类别。
+- 每次 attempt 独立追加 AiRun，并冻结 ProviderConfig 安全指纹、模型、输出模式、采样温度与深度推理设置（经配置版本、指纹与请求哈希）、全部契约版本、Provider Schema SHA-256、输入处理版本、token、耗时和安全失败类别。
 
 ## 评分语义
 

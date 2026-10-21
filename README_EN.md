@@ -5,7 +5,7 @@
 Smart Bill Manager is a self-hosted AI workspace for financial documents. It turns payment screenshots, invoices, and trip material into traceable candidates; a candidate becomes formal financial data only after explicit human review and confirmation.
 
 > [!IMPORTANT]
-> `v0.6.0` is a public-testing prerelease of the Clean Slate system. The distributable image supports single-host `linux/amd64` only. Formal real-model evaluation, real mailbox integration, TLS/domain setup, and production deployment are not complete.
+> `v0.7.0` is a public-testing prerelease of the Clean Slate system. The distributable image supports single-host `linux/amd64` only. Formal real-model evaluation, real mailbox integration, TLS/domain setup, and production deployment are not complete.
 
 ## Installation
 
@@ -29,7 +29,7 @@ docker run -d --name smart-bill-manager \
   --restart unless-stopped --init --stop-timeout 20 \
   -p 127.0.0.1:8080:8080 \
   -v sbm-data:/var/lib/sbm \
-  ghcr.io/tuoro/smart-bill-manager:v0.6.0
+  ghcr.io/tuoro/smart-bill-manager:v0.7.0
 ```
 
 Then read the database container's IP address, which the next step asks for:
@@ -104,7 +104,7 @@ services:
       - sbm-postgres:/var/lib/postgresql/data
 
   smart-bill-manager:
-    image: ghcr.io/tuoro/smart-bill-manager:v0.6.0
+    image: ghcr.io/tuoro/smart-bill-manager:v0.7.0
     container_name: smart-bill-manager
     restart: unless-stopped
     init: true

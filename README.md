@@ -5,7 +5,7 @@
 Smart Bill Manager 是面向个人和小团队的自托管 AI 财务单据工作台。它把支付截图、发票和行程资料整理成可追溯候选；只有用户明确审核确认后，候选才会成为正式财务事实。
 
 > [!IMPORTANT]
-> `v0.6.0` 是 Clean Slate 公开实测预发布版，目前只提供 `linux/amd64` 单机部署。真实模型正确率、真实邮箱联调、TLS/域名和生产部署尚未完成，不应视为生产稳定版。
+> `v0.7.0` 是 Clean Slate 公开实测预发布版，目前只提供 `linux/amd64` 单机部署。真实模型正确率、真实邮箱联调、TLS/域名和生产部署尚未完成，不应视为生产稳定版。
 
 ## 安装
 
@@ -29,7 +29,7 @@ docker run -d --name smart-bill-manager \
   --restart unless-stopped --init --stop-timeout 20 \
   -p 127.0.0.1:8080:8080 \
   -v sbm-data:/var/lib/sbm \
-  ghcr.io/tuoro/smart-bill-manager:v0.6.0
+  ghcr.io/tuoro/smart-bill-manager:v0.7.0
 ```
 
 再取数据库容器的 IP，下一步要填：
@@ -104,7 +104,7 @@ services:
       - sbm-postgres:/var/lib/postgresql/data
 
   smart-bill-manager:
-    image: ghcr.io/tuoro/smart-bill-manager:v0.6.0
+    image: ghcr.io/tuoro/smart-bill-manager:v0.7.0
     container_name: smart-bill-manager
     restart: unless-stopped
     init: true

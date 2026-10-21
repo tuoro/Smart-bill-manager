@@ -21,7 +21,7 @@ services:
       - sbm-postgres:/var/lib/postgresql/data
 
   smart-bill-manager:
-    image: ghcr.io/tuoro/smart-bill-manager:v0.6.0
+    image: ghcr.io/tuoro/smart-bill-manager:v0.7.0
     container_name: smart-bill-manager
     restart: unless-stopped
     init: true

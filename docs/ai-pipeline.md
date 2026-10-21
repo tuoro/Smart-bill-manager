@@ -1,6 +1,6 @@
 # AI 票面原文提取管线
 
-状态：随 `v0.6.0` 发布的活动基线
+状态：随 `v0.7.0` 发布的活动基线
 
 当前契约：`bill-visible-text-cn/5` / `bill-visible-text/2` / `bill-visible-text-provider/2` / `claim-mapper/5` / `document-claim/4`
 

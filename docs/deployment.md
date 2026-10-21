@@ -46,7 +46,7 @@ docker run -d --name smart-bill-manager \
   --restart unless-stopped --init --stop-timeout 20 \
   -p 127.0.0.1:8080:8080 \
   -v sbm-data:/var/lib/sbm \
-  ghcr.io/tuoro/smart-bill-manager:v0.6.0
+  ghcr.io/tuoro/smart-bill-manager:v0.7.0
 ```
 
 打开 <http://127.0.0.1:8080>，页面分两步引导：先填数据库连接信息（地址改成上一步查到的 IP，端口 `5432` 和库名保持预填值，账号密码用上一步设置的），验证通过后自动建表；再创建管理员账号。两步都完成后即可登录。

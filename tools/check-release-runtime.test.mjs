@@ -140,13 +140,13 @@ test("runtime security accepts the frozen container shape", () => {
   };
   const provider = {
     Image:
-      "sha256:244cc2b53f46f9e876304391d17682b0ddae9ac33491f4857e25e35a36ba7995",
+      "sha256:4b00b6d1aa138805aace94cc2482808f2b4f01e5e9c9f8cdc0e217fd70600ef9",
     Config: {
-      Image: "node:24.19.0-alpine3.23",
+      Image: "node:24.22.1-alpine3.23",
       User: "node",
       Env: [
         "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        "NODE_VERSION=24.19.0",
+        "NODE_VERSION=24.22.1",
         "YARN_VERSION=1.22.22",
       ],
       Cmd: [

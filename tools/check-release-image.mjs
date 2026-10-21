@@ -22,7 +22,7 @@ const execFile = promisify(execFileCallback);
 const currentFile = fileURLToPath(import.meta.url);
 const defaultRepositoryRoot = resolve(dirname(currentFile), "..");
 const expectedProviderImageID =
-  "sha256:244cc2b53f46f9e876304391d17682b0ddae9ac33491f4857e25e35a36ba7995";
+  "sha256:4b00b6d1aa138805aace94cc2482808f2b4f01e5e9c9f8cdc0e217fd70600ef9";
 const releaseRoots = ["apps/api", "apps/web", "contracts", "infra/migrations"];
 const releaseFiles = [
   ".dockerignore",
@@ -163,7 +163,7 @@ async function main() {
       ),
       run(
         "docker",
-        ["image", "inspect", "node:24.19.0-alpine3.23"],
+        ["image", "inspect", "node:24.22.1-alpine3.23"],
         options.repositoryRoot,
       ),
       run(
@@ -652,7 +652,7 @@ export function validateCompose(base, acceptance, options, providerImageID) {
       "migrate",
       "provider",
     ]) &&
-      provider?.image === "node:24.19.0-alpine3.23" &&
+      provider?.image === "node:24.22.1-alpine3.23" &&
       provider?.pull_policy === "never" &&
       providerImageID === expectedProviderImageID &&
       provider?.network_mode === "service:app" &&
@@ -777,10 +777,10 @@ export function validateImage(
       labels["org.opencontainers.image.revision"] === expectedHead &&
       labels["com.smart-bill-manager.release-input-sha256"] ===
         expectedReleaseInput &&
-      labels["com.smart-bill-manager.node-build-version"] === "24.19.0" &&
-      labels["com.smart-bill-manager.go-build-version"] === "go1.26.7" &&
+      labels["com.smart-bill-manager.node-build-version"] === "24.22.1" &&
+      labels["com.smart-bill-manager.go-build-version"] === "go1.26.10" &&
       labels["com.smart-bill-manager.glibc-source-image-id"] ===
-        "sha256:dc2521c2a906db43073b8b4d99f491b6341cf15610b6ebbab187c45153f9959e" &&
+        "sha256:672c944cfd07599b5f1bb179869270cdc94c6254e41db4d431259693cb286b82" &&
       labels["com.smart-bill-manager.runtime-contract"] ===
         "alpine-3.23-glibc-2.41-poppler-26.05-tzdata/1",
   );

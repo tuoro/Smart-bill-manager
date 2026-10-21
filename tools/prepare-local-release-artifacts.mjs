@@ -39,14 +39,14 @@ import { releaseInputPaths } from "./check-release-image.mjs";
 const execFile = promisify(execFileCallback);
 const currentFile = fileURLToPath(import.meta.url);
 const defaultRepositoryRoot = resolve(dirname(currentFile), "..");
-const expectedNodeVersion = "v24.19.0";
-const expectedGoVersion = "go1.26.7";
-const goImage = "golang:1.26.7-alpine3.23";
+const expectedNodeVersion = "v24.22.1";
+const expectedGoVersion = "go1.26.10";
+const goImage = "golang:1.26.10-alpine3.23";
 const expectedGoImageID =
-  "sha256:b17af760035fc2f338eed92d448a6c67f2d45438844fc6c60678fa5f99e44b57";
-const glibcSourceImage = "golang:1.26.7";
+  "sha256:a07f231c19b03e6106cf442f02a5bcf262147e744d15b7b5e4b6d81d420c70a0";
+const glibcSourceImage = "golang:1.26.10";
 const expectedGlibcSourceImageID =
-  "sha256:dc2521c2a906db43073b8b4d99f491b6341cf15610b6ebbab187c45153f9959e";
+  "sha256:672c944cfd07599b5f1bb179869270cdc94c6254e41db4d431259693cb286b82";
 const expectedPopplerVersion = "26.05.0";
 const expectedPopplerSourceSHA256 =
   "6fef27ff04f37db43054c86bcdff6128c9fb1f6af4ef3c8b369a7e9abd68d0bb";
@@ -335,7 +335,7 @@ async function buildGo(options, output) {
     goImage,
     "sh",
     "-c",
-    'test "$(go env GOVERSION)" = "go1.26.7" && go mod verify && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/server ./cmd/server && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/bootstrap-owner ./cmd/bootstrap-owner && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/recover-account ./cmd/recover-account && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/backup ./cmd/backup && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/provision-postgresql ./cmd/provision-postgresql && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/recovery-exercise ./cmd/recovery-exercise && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/run-as-sbm ./cmd/run-as-sbm',
+    'test "$(go env GOVERSION)" = "go1.26.10" && go mod verify && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/server ./cmd/server && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/bootstrap-owner ./cmd/bootstrap-owner && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/recover-account ./cmd/recover-account && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/backup ./cmd/backup && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/provision-postgresql ./cmd/provision-postgresql && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/recovery-exercise ./cmd/recovery-exercise && CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/run-as-sbm ./cmd/run-as-sbm',
   ];
   await run(
     "docker",

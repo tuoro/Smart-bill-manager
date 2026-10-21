@@ -29,7 +29,7 @@ test("release artifact arguments and manifests are deterministic", () => {
   assert.equal(options.expectedHead, head);
   assert.equal(
     identityText(options),
-    `baseline_head=${head}\nrelease_input_sha256=${releaseInput}\nnode_version=v24.19.0\ngo_version=go1.26.7\ngo_image_id=sha256:b17af760035fc2f338eed92d448a6c67f2d45438844fc6c60678fa5f99e44b57\nglibc_source_image_id=sha256:dc2521c2a906db43073b8b4d99f491b6341cf15610b6ebbab187c45153f9959e\npoppler_version=26.05.0\npoppler_source_sha256=6fef27ff04f37db43054c86bcdff6128c9fb1f6af4ef3c8b369a7e9abd68d0bb\n`,
+    `baseline_head=${head}\nrelease_input_sha256=${releaseInput}\nnode_version=v24.22.1\ngo_version=go1.26.10\ngo_image_id=sha256:a07f231c19b03e6106cf442f02a5bcf262147e744d15b7b5e4b6d81d420c70a0\nglibc_source_image_id=sha256:672c944cfd07599b5f1bb179869270cdc94c6254e41db4d431259693cb286b82\npoppler_version=26.05.0\npoppler_source_sha256=6fef27ff04f37db43054c86bcdff6128c9fb1f6af4ef3c8b369a7e9abd68d0bb\n`,
   );
   assert.equal(
     checksumText([

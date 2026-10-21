@@ -13,10 +13,10 @@ COPY --from=release_artifacts / ./
 RUN set -eu; \
     grep -Fx "baseline_head=${VCS_REF}" identity.env >/dev/null; \
     grep -Fx "release_input_sha256=${RELEASE_INPUT_SHA256}" identity.env >/dev/null; \
-    grep -Fx 'node_version=v24.19.0' identity.env >/dev/null; \
-    grep -Fx 'go_version=go1.26.7' identity.env >/dev/null; \
-    grep -Fx 'go_image_id=sha256:b17af760035fc2f338eed92d448a6c67f2d45438844fc6c60678fa5f99e44b57' identity.env >/dev/null; \
-    grep -Fx 'glibc_source_image_id=sha256:dc2521c2a906db43073b8b4d99f491b6341cf15610b6ebbab187c45153f9959e' identity.env >/dev/null; \
+    grep -Fx 'node_version=v24.22.1' identity.env >/dev/null; \
+    grep -Fx 'go_version=go1.26.10' identity.env >/dev/null; \
+    grep -Fx 'go_image_id=sha256:a07f231c19b03e6106cf442f02a5bcf262147e744d15b7b5e4b6d81d420c70a0' identity.env >/dev/null; \
+    grep -Fx 'glibc_source_image_id=sha256:672c944cfd07599b5f1bb179869270cdc94c6254e41db4d431259693cb286b82' identity.env >/dev/null; \
     grep -Fx 'poppler_version=26.05.0' identity.env >/dev/null; \
     grep -Fx 'poppler_source_sha256=6fef27ff04f37db43054c86bcdff6128c9fb1f6af4ef3c8b369a7e9abd68d0bb' identity.env >/dev/null; \
     test -z "$(find . ! -type d ! -type f -print -quit)"; \
@@ -41,9 +41,9 @@ RUN printf '%s' "${VCS_REF}" | grep -Eq '^[0-9a-f]{40}$' \
 LABEL org.opencontainers.image.title="Smart Bill Manager" \
       org.opencontainers.image.revision="${VCS_REF}" \
       com.smart-bill-manager.release-input-sha256="${RELEASE_INPUT_SHA256}" \
-      com.smart-bill-manager.node-build-version="24.19.0" \
-      com.smart-bill-manager.go-build-version="go1.26.7" \
-      com.smart-bill-manager.glibc-source-image-id="sha256:dc2521c2a906db43073b8b4d99f491b6341cf15610b6ebbab187c45153f9959e" \
+      com.smart-bill-manager.node-build-version="24.22.1" \
+      com.smart-bill-manager.go-build-version="go1.26.10" \
+      com.smart-bill-manager.glibc-source-image-id="sha256:672c944cfd07599b5f1bb179869270cdc94c6254e41db4d431259693cb286b82" \
       com.smart-bill-manager.runtime-contract="alpine-3.23-glibc-2.41-poppler-26.05-tzdata/1" \
       org.opencontainers.image.description="Clean Slate Source-Claim-Fact local release candidate"
 

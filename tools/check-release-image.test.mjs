@@ -18,7 +18,7 @@ const head = "a".repeat(40);
 const releaseInput = "b".repeat(64);
 const exerciseID = "123e4567-e89b-42d3-a456-426614174000";
 const providerImageID =
-  "sha256:244cc2b53f46f9e876304391d17682b0ddae9ac33491f4857e25e35a36ba7995";
+  "sha256:4b00b6d1aa138805aace94cc2482808f2b4f01e5e9c9f8cdc0e217fd70600ef9";
 
 function composeFixture() {
   const app = {
@@ -134,7 +134,7 @@ function composeFixture() {
     read_only: true,
   });
   acceptance.services.provider = {
-    image: "node:24.19.0-alpine3.23",
+    image: "node:24.22.1-alpine3.23",
     pull_policy: "never",
     network_mode: "service:app",
     read_only: true,
@@ -217,10 +217,10 @@ test("image release policy requires runtime assets and excludes toolchains", () 
         "org.opencontainers.image.title": "Smart Bill Manager",
         "org.opencontainers.image.revision": head,
         "com.smart-bill-manager.release-input-sha256": releaseInput,
-        "com.smart-bill-manager.node-build-version": "24.19.0",
-        "com.smart-bill-manager.go-build-version": "go1.26.7",
+        "com.smart-bill-manager.node-build-version": "24.22.1",
+        "com.smart-bill-manager.go-build-version": "go1.26.10",
         "com.smart-bill-manager.glibc-source-image-id":
-          "sha256:dc2521c2a906db43073b8b4d99f491b6341cf15610b6ebbab187c45153f9959e",
+          "sha256:672c944cfd07599b5f1bb179869270cdc94c6254e41db4d431259693cb286b82",
         "com.smart-bill-manager.runtime-contract":
           "alpine-3.23-glibc-2.41-poppler-26.05-tzdata/1",
       },

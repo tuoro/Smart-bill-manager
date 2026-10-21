@@ -285,7 +285,7 @@ async function main() {
       "/workspace/apps/api",
       "--entrypoint",
       "/bin/sh",
-      "sha256:dc2521c2a906db43073b8b4d99f491b6341cf15610b6ebbab187c45153f9959e",
+      "sha256:672c944cfd07599b5f1bb179869270cdc94c6254e41db4d431259693cb286b82",
       "-ec",
     ];
     const unit = await command("docker", [

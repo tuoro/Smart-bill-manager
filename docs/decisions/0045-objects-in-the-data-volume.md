@@ -59,7 +59,7 @@ ADR-0014 把邮箱与附件纳入不可变 Source，M4 时期的 `9816dbd` 曾�
 ## 非目标
 
 - 不自动迁移旧匿名卷：容器内看不到被匿名卷遮住的那部分目录，也无法跨卷复制；自动迁移会制造新的数据风险。
-- 不区分匿名卷和具名卷：从容器内只能看到挂载点，无法判断卷名或来源；入口只能提示两种可能。
+- 不区分匿名卷和具名卷：从容器内只能看到挂载点，无法判断卷名或来源；入口只说明原件存在哪个卷里，不推测卷的来源。
 - 不自动删除旧匿名卷、旧具名卷或用户数据；删除必须由用户在确认新容器可读后手动执行。
 - 不改变数据库、对象键、Document/Job 链路、备份与恢复契约。
 
@@ -68,4 +68,6 @@ ADR-0014 把邮箱与附件纳入不可变 Source，M4 时期的 `9816dbd` 曾�
 - 入口守卫与工具：`node --test tools/*.test.mjs` 覆盖入口失败判定 helper、镜像不声明卷、运行时单卷断言和旧双卷断言必须失败；`sh -n infra/docker/entrypoint.sh` 检查脚本语法。`data_directory_not_persistent` 的真实容器执行仍由发布前的镜像端到端验证覆盖。
 - 启动守卫与本地存储：`TestVerifyObjectStorageEmptyDatabasePasses`、`TestVerifyObjectStoragePassesWhenDocumentAndEmailObjectsExist`、`TestVerifyObjectStorageRejectsWhenEverySampleIsMissing`、`TestVerifyObjectStorageWarnsButPassesWhenPartiallyMissing`、`TestStoreExistsChecksRegularObjectsAndRejectsTraversal`、`TestRunWithSetupModeDoesNotEnterApplication`。
 - 关键不变量矩阵：`startup-object-storage-guard`，要求全部缺失时以 `objects_directory_mismatch` 拒绝且错误不含存储键、文件名或租户。
-- 完整门禁仍包括 `go vet ./...`、`go test ./...`、`tools/check-critical-invariants.sh`、`tools/check-go-coverage.sh` 和发布工具测试；真实镜像与真实匿名卷的迁移仍由发布前的镜像端到端验证覆盖，不由合成测试替代。
+- 完整门禁仍包括 `go vet ./...`、`go test ./...`、`tools/check-critical-invariants.sh`、`tools/check-go-coverage.sh` 和发布工具测试。
+- 本地端到端（2026-12-09，Docker 29.5、Compose 5.8）：测试镜像由 v0.7.0 压平后替换为本分支的 server 与入口脚本、不声明 VOLUME，运行配置逐项与 v0.7.0 一致。不挂卷时 `data_directory_not_persistent`；单卷部署换容器后原件仍在（v0.7.0 在这一步丢失）；双挂载打出提示；只挂 objects 的旧布局在挂载主密钥 secret 时正常启动。一个真实的 v0.7.0 Compose 实例（2 条 Document、4 个原件在匿名卷中）换镜像后，`docker run` 与 Compose 两种方式都以 `objects_directory_mismatch` 拒绝启动；按部署文档「新版本已经拒绝启动」恢复后，文件数与 sha256 一致，应用健康，两条 Document 的原件都在。
+- 正式发布仍须走完整的发布镜像构建与发布检查；上面的测试镜像不替代它。

@@ -148,7 +148,8 @@ Clean Slate only means that no legacy schema or SQLite data is read. From this a
 - manually created trips combining multiple tickets and other documents, automatic attribution, and supporting materials;
 - duplicate candidates, payment-to-invoice allocation, a default 30-day recommendation window, and reasoned cross-period manual allocation;
 - bad-debt marking and reversal with related trip deletion protection, without automatic financial write-off;
-- local email-attachment archives, reimbursement workflow, and material ZIP exports;
+- member-owned IMAP mailboxes with read-only sync and local email-attachment archives;
+- reimbursement workflow and material ZIP exports;
 - member invitations, role management, password changes, and local account recovery;
 - deterministic insights, tenant isolation, audit, authenticated backup, and complete recovery.
 
@@ -169,7 +170,7 @@ original evidence -> reviewable candidate (AI or explicit manual origin) -> user
 
 - the first image supports `linux/amd64` only;
 - formal real-model accuracy evaluation is not complete;
-- the mailbox UI currently stores credential-free connection descriptors and does not connect to a real mailbox;
+- the mailbox UI lets each member connect their own IMAP mailbox with read-only sync, a 30-day initial lookback, and incremental UID fetches; large-scale real-mailbox integration is not complete yet;
 - domain, TLS, reverse proxy, remote PostgreSQL, HA, and cloud object storage are not included;
 - legacy architecture and SQLite data are not imported; releases within the current Clean Slate PostgreSQL architecture preserve data through schema upgrades.
 

@@ -178,14 +178,14 @@ M1 使用单个 API 进程：
 3. `email-mime-archive/1` 只做受限 MIME 结构与传输编码解析，不执行 HTML、远程资源、压缩包或正文语义；超深、超 part 或超附件边界时保存原文并显式 blocked。
 4. 应用先暂存原始邮件和逐附件对象，再在一个数据库事务中写 EmailMessage、全部 EmailAttachment、新 Document/Job 与安全 AuditEvent。事务失败回收全部暂存对象。
 5. 数据库成功后逐个提交对象；任一提交失败时事务补偿整个新消息聚合和本轮新 Document/Job，并删除已提交对象。既有精确重复 Document 不参与补偿。
-6. 只有通过既有 Inspector 的图片/PDF 附件进入唯一 `document_process` 队列；邮件正文、头字段和不支持附件不会进入模型。
+6. 只有通过既有 Inspector 的图片/PDF 附件进入唯一 `document_process` 队列；正文内嵌资源只归档、不进入 Inspector；邮件正文、头字段和不支持附件不会进入模型。
 
 ```mermaid
 flowchart LR
     FutureConnector[未来邮箱连接器\n当前未装配] --> Archive[Email Archive 应用端口]
     Archive --> Raw[(原始 RFC 822)]
     Archive --> Attachment[(不可变附件 Source)]
-    Attachment -->|合法图片/PDF| Document[既有 Document]
+    Attachment -->|合法且需识别的图片/PDF| Document[既有 Document]
     Document --> Job[既有 ProcessingJob]
     Job --> Claim[既有 Claim / Review]
 ```

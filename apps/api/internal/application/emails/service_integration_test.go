@@ -6,8 +6,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -232,6 +235,555 @@ func TestEmailArchiveLifecyclePreservesSourceAndDocumentBoundaries(t *testing.T)
 	}
 }
 
+func TestEmailArchiveInfersGenericBinaryMIMEByExtension(t *testing.T) {
+	pdfInfo := filepath.Join(t.TempDir(), "pdfinfo")
+	if err := os.WriteFile(pdfInfo, []byte("#!/bin/sh\nprintf 'Pages: 1\\nEncrypted: no\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newEmailIntegrationFixtureWithPDFInfo(t, pdfInfo)
+	source := fixture.registerSource(t, "email-source-generic-binary")
+	png, err := base64.StdEncoding.DecodeString(syntheticOnePixelPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := syntheticAttachmentsEmail("泛型二进制附件", []syntheticEmailAttachment{
+		// 泛型声明 + 扩展名推断：两个 PDF 用不同内容，避免同租户 SHA-256 去重。
+		{name: "invoice.pdf", contentType: "application/octet-stream", content: []byte("%PDF-1.7\nsynthetic generic pdf\n")},
+		{name: "INVOICE.PDF", contentType: "application/octet-stream", content: []byte("%PDF-1.7\nsynthetic generic pdf uppercase\n")},
+		// 扩展名像 PDF 但签名不符：只能归档。
+		{name: "broken.pdf", contentType: "application/octet-stream", content: []byte("not a pdf")},
+		// 泛型声明但扩展名不在推断表里：不支持识别。
+		{name: "notes.txt", contentType: "application/octet-stream", content: []byte("synthetic note")},
+		// 明确声明不是泛型：即使文件名是 .pdf 也不改判。
+		{name: "declared.pdf", contentType: "text/plain", content: []byte("synthetic text")},
+		// 下载别名声明按扩展名推断成图片。
+		{name: "photo.jpg", contentType: "application/x-download", content: syntheticOnePixelJPEG(t)},
+		{name: "logo.png", contentType: "application/force-download", content: png},
+	})
+	result, err := fixture.service.Archive(context.Background(), ArchiveInput{
+		TenantID: fixture.tenant.TenantID, EmailSourceID: source.ID,
+		ExternalMessageKey: strings.Repeat("7", 64), ReceivedAt: fixture.now.Add(time.Hour),
+		Raw: bytes.NewReader(raw), RequestID: "archive-generic-binary",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != domain.EmailMessageArchived || len(result.Attachments) != 7 ||
+		len(result.CreatedDocumentIDs) != 4 || len(result.CreatedJobIDs) != 4 {
+		t.Fatalf("generic binary archive result = %#v", result)
+	}
+	for _, name := range []string{"invoice.pdf", "INVOICE.PDF", "photo.jpg", "logo.png"} {
+		attachment := findAttachmentByName(t, result.Attachments, name)
+		if attachment.ProcessingStatus != domain.EmailAttachmentQueued ||
+			attachment.DocumentID == "" || attachment.JobID == "" {
+			t.Fatalf("inferred attachment %q = %#v", name, attachment)
+		}
+	}
+	// 附件记录保留邮件里的原始声明，审计不因推断而失真。
+	if attachment := findAttachmentByName(t, result.Attachments, "invoice.pdf"); attachment.DeclaredMIME != "application/octet-stream" {
+		t.Fatalf("attachment declared MIME was rewritten: %#v", attachment)
+	}
+	broken := findAttachmentByName(t, result.Attachments, "broken.pdf")
+	if broken.ProcessingStatus != domain.EmailAttachmentArchivedOnly || broken.SafeReasonCode != "document_signature_mismatch" {
+		t.Fatalf("broken generic PDF = %#v", broken)
+	}
+	for _, name := range []string{"notes.txt", "declared.pdf"} {
+		attachment := findAttachmentByName(t, result.Attachments, name)
+		if attachment.ProcessingStatus != domain.EmailAttachmentArchivedOnly || attachment.SafeReasonCode != "unsupported_attachment_type" {
+			t.Fatalf("non-inferable attachment %q = %#v", name, attachment)
+		}
+	}
+
+	// 数据库里附件保存原始声明，Document 保存推断出的有效 MIME（declared=detected）。
+	rows, err := fixture.store.DB().Query(`
+		SELECT original_name, declared_mime, processing_status, COALESCE(safe_reason_code, '')
+		FROM email_attachments WHERE tenant_id = ? AND email_message_id = ?
+	`, fixture.tenant.TenantID, result.MessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	storedAttachments := map[string]struct{ mime, status, reason string }{}
+	for rows.Next() {
+		var name, declared, status, reason string
+		if err := rows.Scan(&name, &declared, &status, &reason); err != nil {
+			t.Fatal(err)
+		}
+		storedAttachments[name] = struct{ mime, status, reason string }{
+			mime: declared, status: status, reason: reason,
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for name, expected := range map[string]struct{ mime, status, reason string }{
+		"invoice.pdf":  {"application/octet-stream", "queued", ""},
+		"INVOICE.PDF":  {"application/octet-stream", "queued", ""},
+		"broken.pdf":   {"application/octet-stream", "archived_only", "document_signature_mismatch"},
+		"notes.txt":    {"application/octet-stream", "archived_only", "unsupported_attachment_type"},
+		"declared.pdf": {"text/plain", "archived_only", "unsupported_attachment_type"},
+		"photo.jpg":    {"application/x-download", "queued", ""},
+		"logo.png":     {"application/force-download", "queued", ""},
+	} {
+		if storedAttachments[name] != expected {
+			t.Fatalf("stored attachment %q = %#v, want %#v", name, storedAttachments[name], expected)
+		}
+	}
+
+	documentRows, err := fixture.store.DB().Query(`
+		SELECT original_name, declared_mime, detected_mime
+		FROM documents WHERE tenant_id = ?
+	`, fixture.tenant.TenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer documentRows.Close()
+	storedDocuments := map[string]string{}
+	for documentRows.Next() {
+		var name, declared, detected string
+		if err := documentRows.Scan(&name, &declared, &detected); err != nil {
+			t.Fatal(err)
+		}
+		if declared != detected {
+			t.Fatalf("document MIME columns diverged: %s declared=%q detected=%q", name, declared, detected)
+		}
+		storedDocuments[name] = declared
+	}
+	if err := documentRows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(storedDocuments) != 4 {
+		t.Fatalf("stored documents = %d, want 4", len(storedDocuments))
+	}
+	for name, expected := range map[string]string{
+		"invoice.pdf": "application/pdf",
+		"INVOICE.PDF": "application/pdf",
+		"photo.jpg":   "image/jpeg",
+		"logo.png":    "image/png",
+	} {
+		if storedDocuments[name] != expected {
+			t.Fatalf("stored document %q MIME = %q, want %q", name, storedDocuments[name], expected)
+		}
+	}
+	// 队列附件必须同时链到同一租户下的 Document 和 queued 的 document_process Job。
+	var linkedJobs int
+	if err := fixture.store.DB().QueryRow(`
+		SELECT count(*)
+		FROM email_attachments a
+		JOIN documents d ON d.tenant_id = a.tenant_id AND d.id = a.document_id
+		JOIN processing_jobs j ON j.tenant_id = d.tenant_id AND j.document_id = d.id
+		WHERE a.tenant_id = ? AND a.email_message_id = ?
+			AND a.processing_status = 'queued'
+			AND j.kind = 'document_process' AND j.status = 'queued'
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&linkedJobs); err != nil || linkedJobs != 4 {
+		t.Fatalf("linked queued attachments/documents/jobs = %d, error=%v", linkedJobs, err)
+	}
+}
+
+func TestEmailArchiveDecodesRFC2231GBKAttachmentName(t *testing.T) {
+	pdfInfo := filepath.Join(t.TempDir(), "pdfinfo")
+	if err := os.WriteFile(pdfInfo, []byte("#!/bin/sh\nprintf 'Pages: 1\\nEncrypted: no\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newEmailIntegrationFixtureWithPDFInfo(t, pdfInfo)
+	source := fixture.registerSource(t, "email-source-rfc2231-gbk")
+	raw := []byte(strings.Join([]string{
+		"From: sender@example.invalid",
+		"To: finance@example.invalid",
+		"Subject: =?GBK?B?tefX07eixrE=?=",
+		"Content-Type: multipart/mixed; boundary=gbk",
+		"",
+		"--gbk",
+		"Content-Type: application/pdf",
+		"Content-Disposition: attachment; filename*=GBK''%B5%E7%D7%D3%B7%A2%C6%B1.pdf",
+		"Content-Transfer-Encoding: base64",
+		"",
+		base64.StdEncoding.EncodeToString([]byte("%PDF-1.7\nsynthetic gbk pdf\n")),
+		"--gbk--",
+		"",
+	}, "\r\n"))
+	result, err := fixture.service.Archive(context.Background(), ArchiveInput{
+		TenantID: fixture.tenant.TenantID, EmailSourceID: source.ID,
+		ExternalMessageKey: strings.Repeat("d", 64), ReceivedAt: fixture.now,
+		Raw: bytes.NewReader(raw), RequestID: "rfc2231-gbk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Attachments) != 1 {
+		t.Fatalf("attachments = %#v", result.Attachments)
+	}
+	attachment := result.Attachments[0]
+	if attachment.OriginalName != "电子发票.pdf" || attachment.ProcessingStatus != domain.EmailAttachmentQueued ||
+		attachment.DocumentID == "" || attachment.JobID == "" {
+		t.Fatalf("decoded attachment = %#v", attachment)
+	}
+	var name, declared, detected string
+	if err := fixture.store.DB().QueryRow(`
+		SELECT original_name, declared_mime, detected_mime FROM documents
+		WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, attachment.DocumentID).Scan(&name, &declared, &detected); err != nil {
+		t.Fatal(err)
+	}
+	if name != "电子发票.pdf" || declared != "application/pdf" || detected != "application/pdf" {
+		t.Fatalf("document = %q declared=%q detected=%q", name, declared, detected)
+	}
+	var kind, status, jobDocumentID string
+	if err := fixture.store.DB().QueryRow(`
+		SELECT kind, status, document_id FROM processing_jobs
+		WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, attachment.JobID).Scan(&kind, &status, &jobDocumentID); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "document_process" || status != "queued" || jobDocumentID != attachment.DocumentID {
+		t.Fatalf("job kind=%q status=%q document=%q", kind, status, jobDocumentID)
+	}
+	var subject string
+	if err := fixture.store.DB().QueryRow(`
+		SELECT subject FROM email_messages WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&subject); err != nil {
+		t.Fatal(err)
+	}
+	if subject != "电子发票" {
+		t.Fatalf("message subject = %q", subject)
+	}
+}
+
+type syntheticRawEmailPart struct {
+	headers []string
+	body    string
+}
+
+func syntheticRawEmail(subject string, parts []syntheticRawEmailPart) []byte {
+	lines := []string{
+		"From: sender@example.invalid",
+		"To: finance@example.invalid",
+		"Subject: " + subject,
+		"Date: Sun, 31 Aug 2026 10:20:30 +0800",
+		"Content-Type: multipart/mixed; boundary=synthetic-raw",
+		"",
+	}
+	for _, part := range parts {
+		lines = append(lines, "--synthetic-raw")
+		lines = append(lines, part.headers...)
+		lines = append(lines, "", part.body)
+	}
+	lines = append(lines, "--synthetic-raw--", "")
+	return []byte(strings.Join(lines, "\r\n"))
+}
+
+func TestEmailArchiveIsolatesAttachmentFailures(t *testing.T) {
+	pdfInfo := filepath.Join(t.TempDir(), "pdfinfo")
+	if err := os.WriteFile(pdfInfo, []byte("#!/bin/sh\nprintf 'Pages: 1\\nEncrypted: no\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newEmailIntegrationFixtureWithPDFInfo(t, pdfInfo)
+	source := fixture.registerSource(t, "email-source-attachment-isolation")
+	goodPDF := []byte("%PDF-1.7\nsynthetic good pdf\n")
+	// 未加引号的原始 GBK 文件名；Content-Disposition 参数解析会失败。
+	rawGBKName := string([]byte{0xb5, 0xe7, 0xd7, 0xd3, 0xb7, 0xa2, 0xc6, 0xb1, '.', 'p', 'd', 'f'})
+	raw := syntheticRawEmail("隔离测试", []syntheticRawEmailPart{
+		{
+			headers: []string{
+				`Content-Type: application/pdf; name="bad-base64.pdf"`,
+				`Content-Disposition: attachment; filename="bad-base64.pdf"`,
+				"Content-Transfer-Encoding: base64",
+			},
+			body: "!!!not-base64!!!",
+		},
+		{
+			headers: []string{
+				`Content-Type: application/pdf; name="unknown-cte.pdf"`,
+				`Content-Disposition: attachment; filename="unknown-cte.pdf"`,
+				"Content-Transfer-Encoding: x-private",
+			},
+			body: "bytes",
+		},
+		{
+			headers: []string{
+				"Content-Type: application/pdf",
+				"Content-Disposition: attachment; filename=" + rawGBKName,
+			},
+			body: "bytes",
+		},
+		{
+			headers: []string{"Content-Type: text/plain; charset"},
+			body:    "plain body",
+		},
+		{
+			headers: []string{
+				`Content-Type: application/pdf; name="good.pdf"`,
+				`Content-Disposition: attachment; filename="good.pdf"`,
+				"Content-Transfer-Encoding: base64",
+			},
+			body: base64.StdEncoding.EncodeToString(goodPDF),
+		},
+	})
+	result, err := fixture.service.Archive(context.Background(), ArchiveInput{
+		TenantID: fixture.tenant.TenantID, EmailSourceID: source.ID,
+		ExternalMessageKey: strings.Repeat("e", 64), ReceivedAt: fixture.now,
+		Raw: bytes.NewReader(raw), RequestID: "attachment-isolation",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != domain.EmailMessageArchived || len(result.Attachments) != 4 {
+		t.Fatalf("archive result = %#v", result)
+	}
+	if result.Attachments[0].SafeReasonCode != "attachment_decode_failed" ||
+		result.Attachments[1].SafeReasonCode != "attachment_decode_failed" ||
+		result.Attachments[2].SafeReasonCode != "attachment_header_invalid" ||
+		result.Attachments[2].OriginalName != "附件-003" {
+		t.Fatalf("failure attachments = %#v", result.Attachments)
+	}
+	if result.Attachments[3].ProcessingStatus != domain.EmailAttachmentQueued ||
+		result.Attachments[3].SafeReasonCode != "" || result.Attachments[3].DocumentID == "" || result.Attachments[3].JobID == "" {
+		t.Fatalf("good attachment = %#v", result.Attachments[3])
+	}
+
+	rows, err := fixture.store.DB().Query(`
+		SELECT part_index, original_name, processing_status, COALESCE(safe_reason_code, ''),
+		       size_bytes, COALESCE(storage_key, ''), COALESCE(document_id, '')
+		FROM email_attachments
+		WHERE tenant_id = ? AND email_message_id = ?
+		ORDER BY part_index
+	`, fixture.tenant.TenantID, result.MessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	type storedAttachment struct {
+		name, status, reason, storage, document string
+		size                                    int64
+	}
+	stored := map[int]storedAttachment{}
+	for rows.Next() {
+		var partIndex int
+		var item storedAttachment
+		if err := rows.Scan(&partIndex, &item.name, &item.status, &item.reason, &item.size, &item.storage, &item.document); err != nil {
+			t.Fatal(err)
+		}
+		stored[partIndex] = item
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 4 {
+		t.Fatalf("stored attachments = %#v", stored)
+	}
+	for index, wantReason := range map[int]string{1: "attachment_decode_failed", 2: "attachment_decode_failed", 3: "attachment_header_invalid"} {
+		item := stored[index]
+		if item.status != "archived_only" || item.reason != wantReason || item.size != 0 || item.storage != "" || item.document != "" {
+			t.Fatalf("stored attachment %d = %#v", index, item)
+		}
+	}
+	if good := stored[4]; good.status != "queued" || good.reason != "" || good.size != int64(len(goodPDF)) || good.storage == "" || good.document == "" {
+		t.Fatalf("stored good attachment = %#v", good)
+	}
+	var jobKind, jobStatus, jobDocument string
+	if err := fixture.store.DB().QueryRow(`
+		SELECT kind, status, document_id FROM processing_jobs WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, result.Attachments[3].JobID).Scan(&jobKind, &jobStatus, &jobDocument); err != nil {
+		t.Fatal(err)
+	}
+	if jobKind != "document_process" || jobStatus != "queued" || jobDocument != result.Attachments[3].DocumentID {
+		t.Fatalf("job kind=%q status=%q document=%q", jobKind, jobStatus, jobDocument)
+	}
+	var documents, jobs int
+	if err := fixture.store.DB().QueryRow(`
+		SELECT (SELECT count(*) FROM documents WHERE tenant_id = ?),
+		       (SELECT count(*) FROM processing_jobs WHERE tenant_id = ?)
+	`, fixture.tenant.TenantID, fixture.tenant.TenantID).Scan(&documents, &jobs); err != nil || documents != 1 || jobs != 1 {
+		t.Fatalf("documents=%d jobs=%d error=%v", documents, jobs, err)
+	}
+	var subject, messageStatus string
+	if err := fixture.store.DB().QueryRow(`
+		SELECT subject, status FROM email_messages WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&subject, &messageStatus); err != nil {
+		t.Fatal(err)
+	}
+	if subject != "隔离测试" || messageStatus != "archived" {
+		t.Fatalf("message subject=%q status=%q", subject, messageStatus)
+	}
+}
+
+func TestEmailArchiveBlockedMessageKeepsSafeHeaders(t *testing.T) {
+	fixture := newEmailIntegrationFixture(t)
+	source := fixture.registerSource(t, "email-source-blocked-headers")
+	raw := []byte(strings.Join([]string{
+		"From: sender@example.invalid",
+		"To: finance@example.invalid",
+		"Subject: 无边界邮件",
+		"Date: Sun, 31 Aug 2026 10:20:30 +0800",
+		"Content-Type: multipart/mixed",
+		"",
+		"body",
+	}, "\r\n"))
+	result, err := fixture.service.Archive(context.Background(), ArchiveInput{
+		TenantID: fixture.tenant.TenantID, EmailSourceID: source.ID,
+		ExternalMessageKey: strings.Repeat("f", 64), ReceivedAt: fixture.now,
+		Raw: bytes.NewReader(raw), RequestID: "blocked-headers",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != domain.EmailMessageBlocked || result.SafeErrorCode != "email_mime_invalid" || len(result.Attachments) != 0 {
+		t.Fatalf("blocked result = %#v", result)
+	}
+	var subject, sender, status, errorCode string
+	var sentAt time.Time
+	if err := fixture.store.DB().QueryRow(`
+		SELECT subject, sender_address, sent_at, status, safe_error_code
+		FROM email_messages WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&subject, &sender, &sentAt, &status, &errorCode); err != nil {
+		t.Fatal(err)
+	}
+	if subject != "无边界邮件" || sender != "sender@example.invalid" ||
+		!sentAt.Equal(time.Date(2026, 8, 31, 2, 20, 30, 0, time.UTC)) ||
+		status != "blocked" || errorCode != "email_mime_invalid" {
+		t.Fatalf("blocked message = subject=%q sender=%q sent=%s status=%q code=%q", subject, sender, sentAt, status, errorCode)
+	}
+	var attachments int
+	if err := fixture.store.DB().QueryRow(`
+		SELECT count(*) FROM email_attachments WHERE tenant_id = ? AND email_message_id = ?
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&attachments); err != nil || attachments != 0 {
+		t.Fatalf("blocked attachments = %d error=%v", attachments, err)
+	}
+}
+
+func TestEmailArchiveBlocksAttachmentLimitAndKeepsHeaders(t *testing.T) {
+	fixture := newEmailIntegrationFixture(t)
+	source := fixture.registerSource(t, "email-source-attachment-limit")
+	parts := make([]syntheticRawEmailPart, 0, domain.MaxEmailAttachments+1)
+	for index := 0; index <= domain.MaxEmailAttachments; index++ {
+		name := fmt.Sprintf("f-%03d.txt", index)
+		parts = append(parts, syntheticRawEmailPart{
+			headers: []string{
+				`Content-Type: text/plain; name="` + name + `"`,
+				`Content-Disposition: attachment; filename="` + name + `"`,
+			},
+			body: "value",
+		})
+	}
+	result, err := fixture.service.Archive(context.Background(), ArchiveInput{
+		TenantID: fixture.tenant.TenantID, EmailSourceID: source.ID,
+		ExternalMessageKey: strings.Repeat("9", 64), ReceivedAt: fixture.now,
+		Raw: bytes.NewReader(syntheticRawEmail("超限邮件", parts)), RequestID: "attachment-limit",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != domain.EmailMessageBlocked || result.SafeErrorCode != "email_attachment_limit_exceeded" || len(result.Attachments) != 0 {
+		t.Fatalf("limit result = %#v", result)
+	}
+	var subject, sender, status, errorCode string
+	var sentAt time.Time
+	if err := fixture.store.DB().QueryRow(`
+		SELECT subject, sender_address, sent_at, status, safe_error_code
+		FROM email_messages WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&subject, &sender, &sentAt, &status, &errorCode); err != nil {
+		t.Fatal(err)
+	}
+	if subject != "超限邮件" || sender != "sender@example.invalid" ||
+		!sentAt.Equal(time.Date(2026, 8, 31, 2, 20, 30, 0, time.UTC)) ||
+		status != "blocked" || errorCode != "email_attachment_limit_exceeded" {
+		t.Fatalf("limit message = subject=%q sender=%q sent=%s status=%q code=%q", subject, sender, sentAt, status, errorCode)
+	}
+	var attachments, documents, jobs int
+	if err := fixture.store.DB().QueryRow(`
+		SELECT (SELECT count(*) FROM email_attachments WHERE tenant_id = ? AND email_message_id = ?),
+		       (SELECT count(*) FROM documents WHERE tenant_id = ?),
+		       (SELECT count(*) FROM processing_jobs WHERE tenant_id = ?)
+	`, fixture.tenant.TenantID, result.MessageID, fixture.tenant.TenantID, fixture.tenant.TenantID).Scan(&attachments, &documents, &jobs); err != nil {
+		t.Fatal(err)
+	}
+	if attachments != 0 || documents != 0 || jobs != 0 {
+		t.Fatalf("limit persisted attachments=%d documents=%d jobs=%d", attachments, documents, jobs)
+	}
+}
+
+func TestEmailArchiveArchivesInlineRelatedResources(t *testing.T) {
+	pdfInfo := filepath.Join(t.TempDir(), "pdfinfo")
+	if err := os.WriteFile(pdfInfo, []byte("#!/bin/sh\nprintf 'Pages: 1\\nEncrypted: no\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newEmailIntegrationFixtureWithPDFInfo(t, pdfInfo)
+	source := fixture.registerSource(t, "email-source-inline-related")
+	logo, err := base64.StdEncoding.DecodeString(syntheticOnePixelPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodPDF := []byte("%PDF-1.7\nsynthetic inline sibling pdf\n")
+	relatedBody := strings.Join([]string{
+		"--related",
+		`Content-Type: image/png; name="logo.png"`,
+		`Content-Disposition: inline; filename="logo.png"`,
+		"Content-ID: <logo>",
+		"Content-Transfer-Encoding: base64",
+		"",
+		base64.StdEncoding.EncodeToString(logo),
+		"--related--",
+		"",
+	}, "\r\n")
+	raw := syntheticRawEmail("内嵌资源", []syntheticRawEmailPart{
+		{
+			headers: []string{"Content-Type: multipart/related; boundary=related"},
+			body:    relatedBody,
+		},
+		{
+			headers: []string{
+				`Content-Type: application/pdf; name="invoice.pdf"`,
+				`Content-Disposition: attachment; filename="invoice.pdf"`,
+				"Content-Transfer-Encoding: base64",
+			},
+			body: base64.StdEncoding.EncodeToString(goodPDF),
+		},
+	})
+	result, err := fixture.service.Archive(context.Background(), ArchiveInput{
+		TenantID: fixture.tenant.TenantID, EmailSourceID: source.ID,
+		ExternalMessageKey: strings.Repeat("7", 64), ReceivedAt: fixture.now,
+		Raw: bytes.NewReader(raw), RequestID: "inline-related",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != domain.EmailMessageArchived || len(result.Attachments) != 2 {
+		t.Fatalf("archive result = %#v", result)
+	}
+	inline := result.Attachments[0]
+	if inline.OriginalName != "logo.png" || inline.ProcessingStatus != domain.EmailAttachmentArchivedOnly ||
+		inline.SafeReasonCode != "inline_image" || inline.DocumentID != "" || inline.JobID != "" {
+		t.Fatalf("inline attachment = %#v", inline)
+	}
+	if pdf := result.Attachments[1]; pdf.ProcessingStatus != domain.EmailAttachmentQueued || pdf.SafeReasonCode != "" || pdf.DocumentID == "" || pdf.JobID == "" {
+		t.Fatalf("pdf attachment = %#v", pdf)
+	}
+	var inlineSize int64
+	var inlineStatus, inlineStorage, inlineDocument, inlineReason string
+	if err := fixture.store.DB().QueryRow(`
+		SELECT size_bytes, processing_status, COALESCE(storage_key, ''), COALESCE(document_id, ''), COALESCE(safe_reason_code, '')
+		FROM email_attachments WHERE tenant_id = ? AND email_message_id = ? AND part_index = 1
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&inlineSize, &inlineStatus, &inlineStorage, &inlineDocument, &inlineReason); err != nil {
+		t.Fatal(err)
+	}
+	if inlineSize != int64(len(logo)) || inlineStatus != "archived_only" || inlineStorage == "" || inlineDocument != "" || inlineReason != "inline_image" {
+		t.Fatalf("stored inline attachment = size=%d status=%q storage=%q document=%q reason=%q", inlineSize, inlineStatus, inlineStorage, inlineDocument, inlineReason)
+	}
+	var documents, jobs int
+	if err := fixture.store.DB().QueryRow(`
+		SELECT (SELECT count(*) FROM documents WHERE tenant_id = ?),
+		       (SELECT count(*) FROM processing_jobs WHERE tenant_id = ?)
+	`, fixture.tenant.TenantID, fixture.tenant.TenantID).Scan(&documents, &jobs); err != nil || documents != 1 || jobs != 1 {
+		t.Fatalf("documents=%d jobs=%d error=%v", documents, jobs, err)
+	}
+	var subject string
+	if err := fixture.store.DB().QueryRow(`
+		SELECT subject FROM email_messages WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&subject); err != nil || subject != "内嵌资源" {
+		t.Fatalf("subject=%q error=%v", subject, err)
+	}
+}
+
 func TestEmailArchivePaginationConcurrencyAndBlockedMessages(t *testing.T) {
 	fixture := newEmailIntegrationFixture(t)
 	source := fixture.registerSource(t, "email-source-pagination")
@@ -387,6 +939,13 @@ type emailIntegrationFixture struct {
 
 func newEmailIntegrationFixture(t *testing.T) emailIntegrationFixture {
 	t.Helper()
+	return newEmailIntegrationFixtureWithPDFInfo(t, "/bin/false")
+}
+
+// newEmailIntegrationFixtureWithPDFInfo 让需要走完 PDF 检查的用例注入最小 pdfinfo
+// 替身；其余用例继续用 /bin/false，保证测试不依赖宿主机 Poppler。
+func newEmailIntegrationFixtureWithPDFInfo(t *testing.T, pdfInfoPath string) emailIntegrationFixture {
+	t.Helper()
 	root := t.TempDir()
 	store := postgresqltest.Open(t)
 	now := time.Date(2026, 8, 31, 8, 0, 0, 0, time.UTC)
@@ -403,7 +962,7 @@ func newEmailIntegrationFixture(t *testing.T) emailIntegrationFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inspector, err := localstorage.NewInspector(objects, "/bin/false")
+	inspector, err := localstorage.NewInspector(objects, pdfInfoPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,6 +1033,43 @@ func syntheticMixedEmail(png []byte) []byte {
 		"--synthetic--",
 		"",
 	}, "\r\n"))
+}
+
+type syntheticEmailAttachment struct {
+	name        string
+	contentType string
+	content     []byte
+}
+
+func syntheticAttachmentsEmail(subject string, attachments []syntheticEmailAttachment) []byte {
+	lines := []string{
+		"From: sender@example.invalid",
+		"To: finance@example.invalid",
+		"Subject: " + subject,
+		"Content-Type: multipart/mixed; boundary=synthetic-attachments",
+		"",
+	}
+	for _, attachment := range attachments {
+		lines = append(lines,
+			"--synthetic-attachments",
+			"Content-Type: "+attachment.contentType+`; name="`+attachment.name+`"`,
+			`Content-Disposition: attachment; filename="`+attachment.name+`"`,
+			"Content-Transfer-Encoding: base64",
+			"",
+			base64.StdEncoding.EncodeToString(attachment.content),
+		)
+	}
+	lines = append(lines, "--synthetic-attachments--", "")
+	return []byte(strings.Join(lines, "\r\n"))
+}
+
+func syntheticOnePixelJPEG(t *testing.T) []byte {
+	t.Helper()
+	var content bytes.Buffer
+	if err := jpeg.Encode(&content, image.NewRGBA(image.Rect(0, 0, 1, 1)), &jpeg.Options{Quality: 70}); err != nil {
+		t.Fatal(err)
+	}
+	return content.Bytes()
 }
 
 func syntheticImageEmail(subject string, png []byte) []byte {

@@ -343,11 +343,11 @@ M2 首切片以本节替换 M1 的“金额完全一致、每端最多一条活�
 - `POST /email-sources` 只接受显示名、纯邮箱地址、IMAP 主机、端口和 `implicit_tls | starttls`；严格 JSON、CSRF、Owner 权限、8–128 字符幂等键和完整请求 hash 必须同时成立。相同键同请求稳定重放，同键改请求冲突，规范连接身份重复明确冲突。
 - 数据库与 API 均不得出现密码、Token、Cookie、OAuth、客户端秘密、密文、密钥引用或可恢复凭据字段。新 Source 只显示 `pending_connection`，不得因本地注册伪装为连接成功。
 - 内部 `email-message-archive/1` 只接收现有 Source、64 位不可逆外部消息键、UTC 接收时间和原始 RFC 822 流；不得暴露 HTTP/CLI/fixture 写入口，也不得在生产装配中执行网络拨号。
-- 原始邮件最大 32 MiB，超出时零写入并明确失败。大小合法时 MIME 深度最大 10、总 part 最大 200、附件最大 50；结构超限或 MIME 失败必须归档完整原文并形成 `blocked` 消息，不截断、不猜测、不创建 Document/Job。
+- 原始邮件最大 32 MiB，超出时零写入并明确失败。大小合法时 MIME 深度最大 10、总 part 最大 200、附件最大 50；容器级 MIME 错误（无法解析或缺少 boundary 的 multipart）或结构超限必须归档完整原文并形成 `blocked` 消息，不截断、不猜测、不创建 Document/Job；叶子级的传输解码、Content-Type/Content-Disposition 失败按附件隔离，不再阻断整封。
 - 原始邮件和每个附件对象、hash、part 身份与状态不可变。同 Source 同外部键同原文严格重放；同键异文整体冲突，不覆盖、不增加附件、Document、Job 或审计。
 - 正文不写数据库列表、不渲染 HTML、不加载远端资源、不展开压缩包，也不进入模型。主题、地址和附件名只作为租户私有字段返回，不得进入日志或 AuditEvent safe metadata。
-- 每封可解析邮件最多 50 个附件，逐项明确 `queued`、`existing_document` 或 `archived_only`。合法 JPEG/PNG/WebP/PDF 且不超过 20 MiB 的项必须经过既有名称、签名、MIME、页数和租户边界；非法或不支持项不阻止其他合法项。
-- 新合法附件创建一个既有 Document 与 `document_process` Job；同租户 SHA-256 命中已有 Document 时只链接并标记 `existing_document`。不得创建邮件专用 Job、Claim、Fact、Prompt、Mapper 或余额/状态第二数据源。
+- 每封可解析邮件最多 50 个附件，逐项明确 `queued`、`existing_document` 或 `archived_only`。合法 JPEG/PNG/WebP/PDF 且不超过 20 MiB 的项必须经过既有名称、签名、MIME、页数和租户边界，正文内嵌资源除外；非法或不支持项不阻止其他合法项。`archived_only` 必须带稳定原因码，传输解码或叶子头失败分别为 `attachment_decode_failed`、`attachment_header_invalid`；`multipart/related` 直接父容器、带非空 Content-ID 且非显式 attachment 的内嵌资源记 `inline_image`，保存内容但只归档、不生成 Document/Job；无 Content-ID、显式 attachment 或非 related 的 inline 具名图片仍按普通附件。
+- 除正文内嵌资源外，新合法附件创建一个既有 Document 与 `document_process` Job；同租户 SHA-256 命中已有 Document 时只链接并标记 `existing_document`。不得创建邮件专用 Job、Claim、Fact、Prompt、Mapper 或余额/状态第二数据源。
 - EmailMessage、全部 EmailAttachment、本轮新 Document/Job 和安全 AuditEvent 必须原子写入。对象提交失败必须补偿整个新消息聚合、本轮新 Document/Job 和已提交对象；已有重复 Document 不得被补偿删除。
 - 邮件拥有的附件对象不随未确认 Document 删除；删除后 EmailAttachment 的 Document 链接为空，归档原文和附件仍可下载。手工上传的原件删除语义不变。
 - `email_sources.manage` 只允许 Owner；`email_archive.read` 只允许 Owner/Finance。Reviewer 只沿既有当前审核 Source 边界访问对应 Document，Viewer 不可枚举 Source、邮件或附件。四角色读取/创建矩阵、跨租户消息、原文和附件下载均有测试。

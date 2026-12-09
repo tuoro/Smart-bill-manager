@@ -1,6 +1,6 @@
 # ADR-0014：连接器中立的邮箱 Source 与不可变邮件归档
 
-状态：已接受
+状态：已接受；邮件来源 Document 的 MIME 语义、RFC 2047/RFC 2231 头解码、单附件失败隔离和正文内嵌资源处理由 [ADR-0044](0044-email-ingestion-compatibility.md) 修订（2026-12-09）；真实 IMAP 连接与凭据相关条款由 [ADR-0040](0040-member-owned-imap-mailboxes.md) 修订。
 日期：2026-08-31
 
 ## 背景

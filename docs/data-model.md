@@ -168,6 +168,8 @@ M1、M2 实现上传单据、Claim/Fact 与分配链。M3 首切片新增 EmailS
 
 Document 原件不可覆盖。M1 对 `tenant_id + sha256` 建唯一约束：同租户重复上传完全相同字节时返回稳定 `duplicate_document` 冲突和已有 Document ID，不创建第二个 Document/Job，也不静默合并；其他租户不可见。未来近似文件或业务重复判断不属于 M1。
 
+邮件附件生成的 Document 是 MIME 语义的例外：`declared_mime` 存的是经安全文件名扩展名推断并由 Inspector 签名核验后的有效类型，不是邮件里的原始逐字声明；原始声明保留在 `EmailAttachment.declared_mime`。原因是 `documents` 的 CHECK 约束要求 `declared_mime = detected_mime`，且两者只能取 JPEG、PNG、WebP、PDF 四种支持类型。
+
 ### DocumentPage
 
 - tenant_id、document_id、page_number；
@@ -472,6 +474,8 @@ AuditEvent 追加写，不保存密钥、完整单据、完整模型输出或证
 - created_at。
 
 `tenant_id + email_message_id + part_index` 唯一。附件对象不可覆盖；同租户精确重复可以链接已有 Document。邮件拥有附件对象，Document 删除不能删除该对象；删除未确认的邮件来源 Document 时附件的 `document_id` 置空，邮件归档继续存在。
+
+`declared_mime` 保留邮件里的原始声明；声明 MIME 本身无法解析时使用 `application/octet-stream` 作为安全兜底（仅 Content-Disposition 失败但 Content-Type 可解析时仍保留后者）。`safe_reason_code` 是 `archived_only` 的稳定原因，新增 `attachment_decode_failed`（传输解码失败）、`attachment_header_invalid`（叶子头部解析失败）和 `inline_image`（正文内嵌资源）。`attachment_decode_failed`/`attachment_header_invalid` 与 `empty_attachment` 区分：解码/头部失败的附件 `size_bytes = 0`、不保存附件对象，只能从原始邮件下载；`inline_image` 的附件照常保存内容和 `storage_key`，但不创建 Document/Job。
 
 ### 聊天收单（ChatIdentity / ChatBindingCode / ChatConnector / ChatSession）
 

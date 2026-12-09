@@ -56,9 +56,18 @@ batch-upload-isolation	按选择顺序执行的独立上传在中间项失败后
 email-source-registration	描述符规范化、严格幂等重放、同键改请求和相同连接身份均按冻结规则处理	./internal/application/emails	TestEmailArchiveLifecyclePreservesSourceAndDocumentBoundaries
 email-source-input-boundary	显示名、纯邮箱、主机、端口和强制 TLS 模式的非法边界全部明确拒绝	./internal/domain	TestCanonicalEmailSourceRegistrationRejectsUnsafeBoundaries
 email-mime-safe-projection	只读取受限安全头和具名或 attachment 附件，不执行或投影 HTML 正文与远端资源	./internal/adapters/emailmime	TestParserExtractsOnlySafeHeadersAndAttachments
-email-mime-structural-limit	非法 MIME、深度 11 和附件 51 全量阻断且不留下部分附件	./internal/adapters/emailmime	TestParserBlocksInvalidAndBoundedMIMEWithoutPartialAttachments
+email-mime-structural-limit	邮件格式错误、深度 11 和附件 51 全量阻断且不留下部分附件；附件 51 分支保留已安全解析的主题/发件人/日期	./internal/adapters/emailmime	TestParserBlocksInvalidAndBoundedMIMEWithoutPartialAttachments
 email-mime-exact-limit	附件 50 项边界完整接受，第 201 个 MIME part 显式阻断且不截断	./internal/adapters/emailmime	TestParserAcceptsFiftyAttachmentsAndBlocksPartTwoHundredOne
+email-mime-attachment-failure-isolation	坏 base64/未知传输编码只归档该附件；头部非法附件用安全替代名归档，正文头错误跳过；multipart 容器无 boundary 仍整封阻断并保留安全头	./internal/adapters/emailmime	TestParserIsolatesAttachmentFailures
+email-mime-inline-related-resources	multipart/related 下带 Content-ID、非显式 attachment 的具名或 attachment disposition 叶子资源标记 inline_image；无 CID、显式 attachment、非 related inline 仍按普通附件；只看直接父容器；内嵌资源计入 50 额度	./internal/adapters/emailmime	TestParserMarksInlineRelatedResources
+email-mime-charset-decoding	GBK/GB2312/GB18030/Big5 等编码词、RFC 2231 filename*/name*（含续行）与未编码 8 位字节解码后仍经 NFKC/长度/控制字符清洗；未知字符集保持原样且不拦截	./internal/adapters/emailmime	TestParserDecodesNonUTF8Headers
 email-archive-lifecycle	混合附件逐项隔离、精确 Document 复用、不可变归档与安全审计不绕过 AI/Claim/Fact 审核链	./internal/application/emails	TestEmailArchiveLifecyclePreservesSourceAndDocumentBoundaries
+email-archive-generic-binary-mime	泛型二进制声明按安全文件名扩展名推断有效类型；推断值仍受签名/扩展名/页数校验，显式非泛型与签名不符不改判	./internal/application/emails	TestEmailArchiveInfersGenericBinaryMIMEByExtension
+email-archive-attachment-failure-isolation	坏 base64/未知传输编码/未加引号原始 GBK 文件名只影响该附件，合法 PDF 仍生成 Document 与 queued Job	./internal/application/emails	TestEmailArchiveIsolatesAttachmentFailures
+email-archive-inline-related-resources	multipart/related 内嵌资源保存内容并 archived_only（inline_image），同封 PDF 仍生成 Document 与 queued Job	./internal/application/emails	TestEmailArchiveArchivesInlineRelatedResources
+email-archive-attachment-limit-blocked	51 个附件仍在服务层整封 blocked，保留主题/发件人/日期，不写附件/Document/Job	./internal/application/emails	TestEmailArchiveBlocksAttachmentLimitAndKeepsHeaders
+email-archive-blocked-safe-headers	multipart 无 boundary 整封 blocked 时主题/发件人/日期落库，且不写任何附件	./internal/application/emails	TestEmailArchiveBlockedMessageKeepsSafeHeaders
+email-archive-charset-decoding	RFC 2231 GBK 附件名在归档链路解码为中文，并生成 Document 与 queued 的 document_process Job	./internal/application/emails	TestEmailArchiveDecodesRFC2231GBKAttachmentName
 email-archive-idempotency	稳定游标、blocked 原文归档和并发同键请求只形成一封不可变消息	./internal/application/emails	TestEmailArchivePaginationConcurrencyAndBlockedMessages
 email-archive-compensation	数据库或对象提交失败补偿消息、附件、新 Document/Job、审计、来源状态和全部对象	./internal/application/emails	TestEmailArchiveCompensatesDatabaseAndObjectFailures
 email-archive-object-ownership	删除邮件来源 Document 只断开链接，邮件拥有的附件对象与下载能力保持不变	./internal/application/emails	TestEmailArchiveLifecyclePreservesSourceAndDocumentBoundaries
@@ -250,6 +259,12 @@ chat-intake-tenant-pin	连接归属的工作区与发送者绑定的工作区不
 provider-edit-resets-capability	编辑连接参数后库里的配置必须回到待检测、停用、版本递增；留空密钥沿用旧密钥而不是清空；跨工作区 404	./internal/transport/httpapi	TestProviderUpdateResetsDetectionKeepsKeyAndIsTenantScoped
 email-source-ownership-and-connector	邮箱按成员归属：别人看不到、动不了；密码错检测失败且不能启用；换密码重置；同步把附件送进识别队列且游标不重复；软删除后列表消失、单据保留、可重新登记	./internal/transport/httpapi	TestEmailSourceConnectorLifecycleAndOwnership
 imap-incremental-cursor	首次接入只回溯 30 天，之后按 UID 增量；处理失败时游标停在失败之前；一轮受 limit 限制	./internal/adapters/imap	TestFetchNewLooksBackThenContinuesByUID
+imap-id-after-login	登录后显式获取 CAPABILITY，仅在声明 ID 时于 EXAMINE 前发送；网易式无 ID 拒绝收件箱时 Probe 与 FetchNew 均成功，ID 仅含 name/version	./internal/adapters/imap	TestProbeAndFetchNewSendIDAfterLogin
+imap-id-optional	服务器未声明 ID 时不发送 ID，连接与收件箱打开正常	./internal/adapters/imap	TestProbeSkipsIDWhenNotAdvertised
+imap-id-failure-nonfatal	ID 返回 BAD/NO 时客户端不中止，继续尝试 EXAMINE	./internal/adapters/imap	TestIDFailureDoesNotAffectSelect
+imap-id-timeout-nonfatal	ID 不回复时最多等待固定握手时间后继续 EXAMINE	./internal/adapters/imap	TestIDTimeoutDoesNotBlockSelect
+imap-unsafe-login-user-message	Unsafe Login 的用户提示说明 IMAP/授权码并给出重试/服务商路径	./internal/application/mailsync	TestSafeMessageExplainsUnsafeLogin
+imap-unsafe-login-safe-message	Unsafe Login 的收件箱失败映射为安全 sentinel，不携带服务器原文	./internal/adapters/imap	TestUnsafeLoginSelectErrorStaysSafe
 trip-link-attribution	已确认关联的支付与发票互相跟随行程归属；关联指向不同行程即冲突留人工；「保持无归属」优先且恢复自动后重新跟随；解除关联不影响无关单据	./internal/application/reviews	TestLinkedPaymentAndInvoiceFollowEachOthersTrip
 trip-link-drift-reconcile	规则上线前写下的归属在启动时用同一套规则对齐；已一致时不写入；人工「保持无归属」不被回填带走	./internal/application/reviews	TestStartupReconcilesTripLinkDriftLeftByEarlierVersions
 chat-connector-secret-reuse-and-delete	只改名称或 AppKey 时 AppSecret 可留空并沿用已存的那把（探测拿到的仍是原密钥）；删除移除整条凭据含密文，重复删除为 404	./internal/application/chatconnectors	TestUpdateKeepsStoredSecretAndDeleteRemovesConnector

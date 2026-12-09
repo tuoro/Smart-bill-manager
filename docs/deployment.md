@@ -287,13 +287,27 @@ docker run --rm \
   -c 'mkdir -p /migrate/objects && cp -a /var/lib/sbm/objects/. /migrate/objects/'
 ```
 
-用同样的 `docker run` 命令把 `-v` 换成 `$COMPOSE_DATA_VOLUME`，按上一节的 `find` 命令核对文件数。然后修改 Compose 文件里的镜像 tag，执行：
+核对两边的文件数：
 
 ```sh
-docker compose up -d --force-recreate --renew-anon-volumes
+docker run --rm \
+  --volumes-from smart-bill-manager \
+  -v "$COMPOSE_DATA_VOLUME":/migrate \
+  --user 0 --entrypoint sh "$OLD_IMAGE" -c '
+    old=$(find /var/lib/sbm/objects -type f | wc -l)
+    new=$(find /migrate/objects -type f | wc -l)
+    printf "old=%s new=%s\n" "$old" "$new"
+    test "$old" = "$new"
+  '
 ```
 
-`--renew-anon-volumes` 让 Compose 不把旧匿名卷继承到新容器；仍要在确认新容器能看到旧单据/备份后才删除旧卷。
+数字一致后，把 Compose 文件里应用服务的 `image` 改成新版本，只重建应用服务：
+
+```sh
+docker compose up -d smart-bill-manager
+```
+
+**必须先迁移、再换镜像。**新镜像不再声明 `objects` 卷，Compose 重建容器时不会把旧匿名卷挂到新容器上；如果先换了镜像，新容器只看得到 `sbm-data`，启动守卫会以 `objects_directory_mismatch` 拒绝启动，这时按下面「新版本已经拒绝启动」一节恢复。只写应用服务名，数据库容器不用重建。确认新容器能打开旧单据或完成备份后，再删除旧卷。
 
 ### 确认后删除旧匿名卷
 
@@ -314,13 +328,13 @@ docker volume rm "$ANON_VOLUME"
 objects_directory_mismatch: 抽样检查了 N 个最近的原件引用，但在 /var/lib/sbm/objects 中一个都找不到。最常见的原因是升级时旧镜像留下的匿名卷没有挂上；请按 docs/deployment.md 的「原件目录迁移」恢复后再启动。
 ```
 
-说明数据库有原件引用、当前 `objects/` 是空的。用 dangling 卷找旧原件：
+说明数据库有原件引用、当前 `objects/` 是空的。`restart` 策略会让应用反复重启并重复打出这条错误，先停掉应用（`docker stop smart-bill-manager`，Compose 用 `docker compose stop smart-bill-manager`），再用 dangling 卷找旧原件：
 
 ```sh
 docker volume ls -f dangling=true
 ```
 
-把候选匿名卷挂进临时容器确认有文件：
+可能不止一个 dangling 卷。逐个挂进临时容器数文件，并用 `docker volume inspect -f '{{.CreatedAt}}' <卷名>` 看创建时间：要找的是有文件、创建于原部署时间的那一个。
 
 ```sh
 ANON_VOLUME='<64位十六进制卷名>'
@@ -338,7 +352,21 @@ docker run --rm \
   -c 'mkdir -p /to/objects && cp -a /from/. /to/objects/'
 ```
 
-Compose 用户把 `sbm-data:/to` 换成 `smart-bill-manager_sbm-data:/to`。核对计数后重建新容器（`docker run` 或 `docker compose up -d`）。
+Compose 用户把 `sbm-data:/to` 换成 `smart-bill-manager_sbm-data:/to`。核对两边的文件数：
+
+```sh
+docker run --rm \
+  -v "$ANON_VOLUME":/from \
+  -v sbm-data:/to \
+  --user 0 --entrypoint sh "$OLD_IMAGE" -c '
+    old=$(find /from -type f | wc -l)
+    new=$(find /to/objects -type f | wc -l)
+    printf "old=%s new=%s\n" "$old" "$new"
+    test "$old" = "$new"
+  '
+```
+
+数字一致后再启动应用（`docker start smart-bill-manager`，Compose 用 `docker compose up -d smart-bill-manager`）。确认能打开旧单据或完成备份后，按上一节删除旧匿名卷。
 
 ### v0.3.x 的单独 objects 卷
 
@@ -374,7 +402,7 @@ objects_directory_unavailable: 无法检查抽样原件是否存在于 <objects 
 - 同时挂载 `/var/lib/sbm` 和 `/var/lib/sbm/objects` 时，入口脚本向 stderr 打一行提示：
 
 ```text
-entrypoint: warning: /var/lib/sbm and /var/lib/sbm/objects are both mount points; if you intentionally use a separate objects volume (for example an existing sbm_objects volume), you can ignore this warning; otherwise this is likely an anonymous volume left by an older image, and its contents must be migrated as described in docs/deployment.md, section "原件目录迁移"
+entrypoint: warning: /var/lib/sbm and /var/lib/sbm/objects are both mount points; uploaded objects are stored in the separate volume at /var/lib/sbm/objects, not in the /var/lib/sbm volume; if you use a separate objects volume on purpose (for example an existing sbm_objects volume), you can ignore this warning; otherwise see docs/deployment.md, section "原件目录迁移"
 ```
 
 ## 备份与恢复

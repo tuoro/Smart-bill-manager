@@ -20,7 +20,7 @@ ADR-0014 把邮箱与附件纳入不可变 Source，M4 时期的 `9816dbd` 曾�
 
 - `infra/docker/entrypoint.sh` 在创建配置/原件目录、处理主密钥之前检查：如果 `/var/lib/sbm` 和 `/var/lib/sbm/objects` 都不是挂载点，以稳定错误码 `data_directory_not_persistent` 拒绝启动，并提示挂载 `/var/lib/sbm`（推荐 `-v sbm-data:/var/lib/sbm`）或旧的 objects-only 布局。
 - 接受两种持久化布局：单一 `/var/lib/sbm` 数据卷，或旧版只挂 `/var/lib/sbm/objects`。
-- 两者同时是挂载点时，向 stderr 打一行非阻断提示，区分“有意单独挂载”（例如既有的 `sbm_objects` 卷）和“旧镜像留下的匿名卷”；容器内无法区分匿名卷与具名卷，所以两种情况都要说到，并指向部署文档的「原件目录迁移」。
+- 两者同时是挂载点时，向 stderr 打一行非阻断提示：原件存在单独挂载的 `objects` 卷里，而不在 `/var/lib/sbm` 卷里；有意单独挂载（例如既有的 `sbm_objects` 卷）可忽略，否则指向部署文档的「原件目录迁移」。这种情况只来自显式配置：`docker run` 不继承匿名卷；本地实测（Docker 29.5、Compose 5.8）表明，镜像不再声明该卷后，Compose 重建容器也不会把旧匿名卷挂回来。因此老部署升级的风险不是双挂载，而是新容器看不到旧原件，由下面的启动守卫兜住。
 - 没有环境变量或参数可以绕过这些守卫。
 
 ### 3. 启动时的原件一致性守卫

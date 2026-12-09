@@ -46,9 +46,10 @@ if [ "$needs_objects" = true ]; then
       "mount a persistent volume at /var/lib/sbm (recommended: -v sbm-data:/var/lib/sbm) or at /var/lib/sbm/objects for the legacy objects-only layout; otherwise uploaded objects will be lost when the container is replaced"
   fi
   if is_mountpoint "$data_root" && is_mountpoint "$data_dir"; then
-    # 一行提示；有意单独挂载 objects 的旧部署可以忽略，否则很可能是旧镜像
-    # 留下的匿名卷。迁移步骤在 docs/deployment.md 的「原件目录迁移」一节。
-    printf '%s\n' 'entrypoint: warning: /var/lib/sbm and /var/lib/sbm/objects are both mount points; if you intentionally use a separate objects volume (for example an existing sbm_objects volume), you can ignore this warning; otherwise this is likely an anonymous volume left by an older image, and its contents must be migrated as described in docs/deployment.md, section "原件目录迁移"' >&2
+    # 一行提示：原件存在单独挂载的 objects 卷里，不在 /var/lib/sbm 卷里。这只会来自
+    # 显式配置（docker run 不继承匿名卷；镜像不再声明 VOLUME 后 Compose 重建也不会
+    # 继承），有意为之可忽略，否则按 docs/deployment.md「原件目录迁移」调整。
+    printf '%s\n' 'entrypoint: warning: /var/lib/sbm and /var/lib/sbm/objects are both mount points; uploaded objects are stored in the separate volume at /var/lib/sbm/objects, not in the /var/lib/sbm volume; if you use a separate objects volume on purpose (for example an existing sbm_objects volume), you can ignore this warning; otherwise see docs/deployment.md, section "原件目录迁移"' >&2
   fi
 fi
 

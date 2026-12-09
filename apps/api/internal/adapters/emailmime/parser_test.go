@@ -1,6 +1,7 @@
 package emailmime
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"mime"
@@ -16,6 +17,7 @@ import (
 	"golang.org/x/text/encoding/traditionalchinese"
 
 	"github.com/tuoro/smart-bill-manager/apps/api/internal/domain"
+	"github.com/tuoro/smart-bill-manager/apps/api/internal/ports"
 )
 
 func TestParserExtractsOnlySafeHeadersAndAttachments(t *testing.T) {
@@ -72,13 +74,14 @@ func TestParserBlocksInvalidAndBoundedMIMEWithoutPartialAttachments(t *testing.T
 	}
 
 	var parts strings.Builder
-	parts.WriteString("From: sender@example.invalid\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n")
+	parts.WriteString("From: sender@example.invalid\r\nSubject: 超限邮件\r\nDate: Sun, 31 Aug 2026 10:20:30 +0800\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n")
 	for index := 0; index <= domain.MaxEmailAttachments; index++ {
 		fmt.Fprintf(&parts, "--x\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=f-%03d.txt\r\n\r\nvalue\r\n", index)
 	}
 	parts.WriteString("--x--\r\n")
 	limited := (Parser{}).Parse([]byte(parts.String()))
-	if limited.BlockedCode != "email_attachment_limit_exceeded" || len(limited.Attachments) != 0 {
+	if limited.BlockedCode != "email_attachment_limit_exceeded" || len(limited.Attachments) != 0 ||
+		limited.Subject != "超限邮件" || limited.SenderAddress != "sender@example.invalid" || limited.SentAt == nil {
 		t.Fatalf("limited = %#v", limited)
 	}
 
@@ -93,13 +96,162 @@ func TestParserBlocksInvalidAndBoundedMIMEWithoutPartialAttachments(t *testing.T
 	}
 }
 
-func TestParserBlocksUnknownTransferEncoding(t *testing.T) {
-	t.Parallel()
-	raw := "From: sender@example.invalid\r\nContent-Type: application/pdf; name=invoice.pdf\r\nContent-Disposition: attachment; filename=invoice.pdf\r\nContent-Transfer-Encoding: x-private\r\n\r\nbytes"
-	result := (Parser{}).Parse([]byte(raw))
-	if result.BlockedCode != "email_attachment_decode_failed" || len(result.Attachments) != 0 {
-		t.Fatalf("result = %#v", result)
+func syntheticMultipartEmail(parts []string) string {
+	lines := []string{
+		"From: sender@example.invalid",
+		"To: archive@example.invalid",
+		"Subject: 附件隔离测试",
+		"Date: Sun, 31 Aug 2026 10:20:30 +0800",
+		"Content-Type: multipart/mixed; boundary=isolation",
+		"",
 	}
+	for _, part := range parts {
+		lines = append(lines, "--isolation", part)
+	}
+	lines = append(lines, "--isolation--", "")
+	return strings.Join(lines, "\r\n")
+}
+
+func TestParserIsolatesAttachmentFailures(t *testing.T) {
+	t.Parallel()
+	goodPDF := []byte("%PDF-1.7\nsynthetic pdf\n")
+	attachments := func(t *testing.T, parts ...string) []ports.ParsedEmailAttachment {
+		t.Helper()
+		result := (Parser{}).Parse([]byte(syntheticMultipartEmail(parts)))
+		if result.BlockedCode != "" {
+			t.Fatalf("message blocked: %s", result.BlockedCode)
+		}
+		if result.Subject != "附件隔离测试" || result.SenderAddress != "sender@example.invalid" || result.SentAt == nil {
+			t.Fatalf("safe headers lost: %#v", result)
+		}
+		return result.Attachments
+	}
+
+	t.Run("corrupt base64 keeps sibling attachment", func(t *testing.T) {
+		t.Parallel()
+		parsed := attachments(t,
+			"Content-Type: application/pdf; name=\"bad.pdf\"\r\nContent-Disposition: attachment; filename=\"bad.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\n!!!not-base64!!!",
+			"Content-Type: application/pdf; name=\"good.pdf\"\r\nContent-Disposition: attachment; filename=\"good.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\n"+base64.StdEncoding.EncodeToString(goodPDF),
+		)
+		if len(parsed) != 2 {
+			t.Fatalf("attachments = %#v", parsed)
+		}
+		if parsed[0].SafeReasonCode != attachmentReasonDecodeFailed || len(parsed[0].Content) != 0 || parsed[0].Name != "bad.pdf" {
+			t.Fatalf("bad attachment = %#v", parsed[0])
+		}
+		if parsed[1].SafeReasonCode != "" || !bytes.Equal(parsed[1].Content, goodPDF) || parsed[1].Name != "good.pdf" {
+			t.Fatalf("good attachment = %#v", parsed[1])
+		}
+	})
+
+	t.Run("unknown transfer encoding keeps sibling attachment", func(t *testing.T) {
+		t.Parallel()
+		parsed := attachments(t,
+			"Content-Type: application/pdf; name=\"unknown.pdf\"\r\nContent-Disposition: attachment; filename=\"unknown.pdf\"\r\nContent-Transfer-Encoding: x-private\r\n\r\nbytes",
+			"Content-Type: application/pdf; name=\"good.pdf\"\r\nContent-Disposition: attachment; filename=\"good.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\n"+base64.StdEncoding.EncodeToString(goodPDF),
+		)
+		if len(parsed) != 2 {
+			t.Fatalf("attachments = %#v", parsed)
+		}
+		if parsed[0].SafeReasonCode != attachmentReasonDecodeFailed || len(parsed[0].Content) != 0 || parsed[0].Name != "unknown.pdf" {
+			t.Fatalf("unknown encoding attachment = %#v", parsed[0])
+		}
+		if parsed[1].SafeReasonCode != "" || !bytes.Equal(parsed[1].Content, goodPDF) {
+			t.Fatalf("good attachment = %#v", parsed[1])
+		}
+	})
+
+	t.Run("invalid attachment header uses safe fallback name", func(t *testing.T) {
+		t.Parallel()
+		rawName := string(encodeHeaderText(t, simplifiedchinese.GBK, "发票.pdf"))
+		parsed := attachments(t,
+			"Content-Type: application/pdf\r\nContent-Disposition: attachment; filename="+rawName+"\r\n\r\nbytes",
+			"Content-Type: application/pdf; name=\"good.pdf\"\r\nContent-Disposition: attachment; filename=\"good.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\n"+base64.StdEncoding.EncodeToString(goodPDF),
+		)
+		if len(parsed) != 2 {
+			t.Fatalf("attachments = %#v", parsed)
+		}
+		if parsed[0].SafeReasonCode != attachmentReasonHeaderInvalid || parsed[0].Name != "附件-001" || parsed[0].Disposition != "attachment" || len(parsed[0].Content) != 0 {
+			t.Fatalf("header-invalid attachment = %#v", parsed[0])
+		}
+		if parsed[1].SafeReasonCode != "" || parsed[1].Name != "good.pdf" {
+			t.Fatalf("good attachment = %#v", parsed[1])
+		}
+	})
+
+	t.Run("invalid content type name uses safe fallback name", func(t *testing.T) {
+		t.Parallel()
+		rawName := string(encodeHeaderText(t, simplifiedchinese.GBK, "发票.pdf"))
+		parsed := attachments(t,
+			"Content-Type: application/pdf; name="+rawName+"\r\nContent-Disposition: attachment\r\n\r\nbytes",
+			"Content-Type: application/pdf; name=\"good.pdf\"\r\nContent-Disposition: attachment; filename=\"good.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\n"+base64.StdEncoding.EncodeToString(goodPDF),
+		)
+		if len(parsed) != 2 {
+			t.Fatalf("attachments = %#v", parsed)
+		}
+		if parsed[0].SafeReasonCode != attachmentReasonHeaderInvalid || parsed[0].Name != "附件-001" {
+			t.Fatalf("header-invalid attachment = %#v", parsed[0])
+		}
+		if parsed[1].SafeReasonCode != "" || parsed[1].Name != "good.pdf" {
+			t.Fatalf("good attachment = %#v", parsed[1])
+		}
+	})
+
+	t.Run("invalid body header is skipped", func(t *testing.T) {
+		t.Parallel()
+		parsed := attachments(t,
+			"Content-Type: text/plain; charset\r\n\r\nbody text",
+			"Content-Type: application/pdf; name=\"good.pdf\"\r\nContent-Disposition: attachment; filename=\"good.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\n"+base64.StdEncoding.EncodeToString(goodPDF),
+		)
+		if len(parsed) != 1 || parsed[0].Name != "good.pdf" || parsed[0].SafeReasonCode != "" {
+			t.Fatalf("attachments = %#v", parsed)
+		}
+	})
+
+	t.Run("root leaf attachment failure is isolated", func(t *testing.T) {
+		t.Parallel()
+		raw := "From: sender@example.invalid\r\nSubject: 根附件失败\r\nContent-Type: application/pdf; name=invoice.pdf\r\nContent-Disposition: attachment; filename=invoice.pdf\r\nContent-Transfer-Encoding: x-private\r\n\r\nbytes"
+		result := (Parser{}).Parse([]byte(raw))
+		if result.BlockedCode != "" || len(result.Attachments) != 1 || result.Attachments[0].SafeReasonCode != attachmentReasonDecodeFailed {
+			t.Fatalf("root leaf result = %#v", result)
+		}
+	})
+
+	t.Run("failed attachment still counts toward limit", func(t *testing.T) {
+		t.Parallel()
+		parts := make([]string, 0, domain.MaxEmailAttachments+1)
+		for index := 0; index < domain.MaxEmailAttachments; index++ {
+			name := fmt.Sprintf("f-%03d.txt", index)
+			parts = append(parts, "Content-Type: text/plain; name=\""+name+"\"\r\nContent-Disposition: attachment; filename=\""+name+"\"\r\n\r\nvalue")
+		}
+		parts = append(parts, "Content-Type: text/plain; name=\"bad.txt\"\r\nContent-Disposition: attachment; filename=\"bad.txt\"\r\nContent-Transfer-Encoding: base64\r\n\r\n!!!bad!!!")
+		result := (Parser{}).Parse([]byte(syntheticMultipartEmail(parts)))
+		if result.BlockedCode != "email_attachment_limit_exceeded" || len(result.Attachments) != 0 {
+			t.Fatalf("limit result = %#v", result)
+		}
+	})
+
+	t.Run("nested multipart without boundary blocks whole message", func(t *testing.T) {
+		t.Parallel()
+		raw := "From: sender@example.invalid\r\nSubject: 嵌套无边界\r\nDate: Sun, 31 Aug 2026 10:20:30 +0800\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n--outer\r\nContent-Type: multipart/related\r\n\r\n--outer--\r\n"
+		result := (Parser{}).Parse([]byte(raw))
+		if result.BlockedCode != "email_mime_invalid" || len(result.Attachments) != 0 ||
+			result.Subject != "嵌套无边界" || result.SenderAddress != "sender@example.invalid" || result.SentAt == nil {
+			t.Fatalf("nested result = %#v", result)
+		}
+	})
+
+	t.Run("multipart container without boundary blocks whole message", func(t *testing.T) {
+		t.Parallel()
+		for _, contentType := range []string{"multipart", "multipart / mixed", "multipart/mixed", "multipart/mixed; boundary"} {
+			raw := "From: sender@example.invalid\r\nSubject: 无边界邮件\r\nDate: Sun, 31 Aug 2026 10:20:30 +0800\r\nContent-Type: " + contentType + "\r\n\r\nbody"
+			result := (Parser{}).Parse([]byte(raw))
+			if result.BlockedCode != "email_mime_invalid" || len(result.Attachments) != 0 ||
+				result.Subject != "无边界邮件" || result.SenderAddress != "sender@example.invalid" || result.SentAt == nil {
+				t.Fatalf("content type %q result = %#v", contentType, result)
+			}
+		}
+	})
 }
 
 func TestParserAcceptsFiftyAttachmentsAndBlocksPartTwoHundredOne(t *testing.T) {

@@ -52,11 +52,12 @@ type CreateEmailSourceCommand struct {
 }
 
 type ParsedEmailAttachment struct {
-	PartIndex   int
-	Name        string
-	MIME        string
-	Disposition string
-	Content     []byte
+	PartIndex      int
+	Name           string
+	MIME           string
+	Disposition    string
+	Content        []byte
+	SafeReasonCode string
 }
 
 type ParsedEmail struct {

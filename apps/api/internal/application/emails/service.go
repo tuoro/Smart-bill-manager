@@ -403,10 +403,17 @@ func (s Service) prepareAttachment(
 		Disposition: attachment.Disposition, SizeBytes: int64(len(attachment.Content)),
 		SHA256: hex.EncodeToString(digest[:]), ProcessingStatus: domain.EmailAttachmentArchivedOnly,
 	}
+	// 解析器已经判定这个附件不能进入识别链路时，原因码优先于名称/MIME 原因；
+	// 名字仍按安全规则归一化，但不改写更具体的失败原因。
+	if attachment.SafeReasonCode != "" {
+		draft.SafeReasonCode = attachment.SafeReasonCode
+	}
 	name, nameErr := documents.NormalizeDocumentName(attachment.Name)
 	if nameErr != nil {
 		name = fmt.Sprintf("附件-%03d", attachment.PartIndex)
-		draft.SafeReasonCode = "invalid_attachment_name"
+		if draft.SafeReasonCode == "" {
+			draft.SafeReasonCode = "invalid_attachment_name"
+		}
 	}
 	if draft.SafeReasonCode == "" {
 		draft.SafeReasonCode = mimeReason

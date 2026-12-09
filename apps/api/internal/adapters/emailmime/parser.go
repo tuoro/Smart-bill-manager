@@ -28,6 +28,9 @@ import (
 type Parser struct{}
 
 const (
+	attachmentReasonDecodeFailed  = "attachment_decode_failed"
+	attachmentReasonHeaderInvalid = "attachment_header_invalid"
+
 	maxEncodedWordBytes = 1 << 20
 	maxRFC2231Segments  = 100
 	maxRFC2231Bytes     = 64 << 10
@@ -63,7 +66,12 @@ func (Parser) Parse(raw []byte) ports.ParsedEmail {
 	}
 	state := parseState{result: &result}
 	if err := state.walk(textproto.MIMEHeader(message.Header), message.Body, 1); err != nil {
-		return blocked(parseErrorCode(err), parseErrorText(err))
+		// 结构性错误无法继续解析，整封仍 blocked；但已经安全解析出来的头要保留，
+		// 方便用户在列表里认出是哪封邮件。附件不保留，避免半封邮件被当成完整归档。
+		result.BlockedCode = parseErrorCode(err)
+		result.SafeErrorText = parseErrorText(err)
+		result.Attachments = []ports.ParsedEmailAttachment{}
+		return result
 	}
 	return result
 }
@@ -82,8 +90,18 @@ func (s *parseState) walk(header textproto.MIMEHeader, body io.Reader, depth int
 	if s.parts > domain.MaxEmailMIMEParts {
 		return errMIMEParts
 	}
-	mediaType, parameters, err := parseContentType(header.Get("Content-Type"))
+	rawContentType := header.Get("Content-Type")
+	mediaType, parameters, err := parseContentType(rawContentType)
 	if err != nil {
+		// multipart 容器的类型都解析不出来就无法继续展开，只能拦下整封；
+		// 叶子 part 的头错误按“是否像附件”隔离。
+		if looksLikeMultipart(rawContentType) {
+			return errMIMEInvalid
+		}
+		return s.archiveLeafHeaderFailure(header, "")
+	}
+	if mediaType == "multipart" || mediaType == "multipart/" {
+		// 缺 subtype 的容器声明无法展开，按结构性错误阻断。
 		return errMIMEInvalid
 	}
 	if strings.HasPrefix(mediaType, "multipart/") {
@@ -109,31 +127,88 @@ func (s *parseState) walk(header textproto.MIMEHeader, body io.Reader, depth int
 	}
 	name, disposition, attachment, err := attachmentIdentity(header, parameters)
 	if err != nil {
-		return errMIMEInvalid
+		return s.archiveLeafHeaderFailure(header, mediaType)
 	}
 	if !attachment {
 		return nil
 	}
+	if err := s.reserveAttachment(); err != nil {
+		return err
+	}
+	decoded, err := transferDecodedReader(header.Get("Content-Transfer-Encoding"), body)
+	if err != nil {
+		s.appendAttachment(name, mediaType, disposition, attachmentReasonDecodeFailed, nil)
+		return nil
+	}
+	content, err := io.ReadAll(io.LimitReader(decoded, domain.MaxEmailMessageBytes+1))
+	if err != nil || int64(len(content)) > domain.MaxEmailMessageBytes {
+		s.appendAttachment(name, mediaType, disposition, attachmentReasonDecodeFailed, nil)
+		return nil
+	}
+	s.appendAttachment(name, mediaType, disposition, "", content)
+	return nil
+}
+
+func (s *parseState) reserveAttachment() error {
 	s.attachments++
 	if s.attachments > domain.MaxEmailAttachments {
 		return errAttachmentLimit
 	}
-	decoded, err := transferDecodedReader(header.Get("Content-Transfer-Encoding"), body)
-	if err != nil {
-		return errAttachmentDecode
-	}
-	content, err := io.ReadAll(io.LimitReader(decoded, domain.MaxEmailMessageBytes+1))
-	if err != nil || int64(len(content)) > domain.MaxEmailMessageBytes {
-		return errAttachmentDecode
-	}
-	s.result.Attachments = append(s.result.Attachments, ports.ParsedEmailAttachment{
-		PartIndex:   s.attachments,
-		Name:        safeHeader(name, 1000),
-		MIME:        mediaType,
-		Disposition: disposition,
-		Content:     content,
-	})
 	return nil
+}
+
+func (s *parseState) appendAttachment(name, mediaType, disposition, reason string, content []byte) {
+	s.result.Attachments = append(s.result.Attachments, ports.ParsedEmailAttachment{
+		PartIndex:      s.attachments,
+		Name:           safeHeader(name, 1000),
+		MIME:           mediaType,
+		Disposition:    disposition,
+		Content:        content,
+		SafeReasonCode: reason,
+	})
+}
+
+func (s *parseState) archiveLeafHeaderFailure(header textproto.MIMEHeader, mediaType string) error {
+	if !headerLooksLikeAttachment(header) {
+		return nil
+	}
+	if err := s.reserveAttachment(); err != nil {
+		return err
+	}
+	// 头部坏了就不能再相信其中的名字；用既有安全替代名，并明确标记只归档。
+	s.appendAttachment(fmt.Sprintf("附件-%03d", s.attachments), mediaType, "attachment", attachmentReasonHeaderInvalid, nil)
+	return nil
+}
+
+func looksLikeMultipart(value string) bool {
+	// 容忍缺 subtype 的 "multipart" 与 "multipart / mixed" 这类空格写法：它们虽然
+	// 解析失败，但意图明确是容器，继续当叶子跳过会隐藏整封邮件的结构失败。
+	first, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(value)), ";")
+	first = strings.ReplaceAll(strings.ReplaceAll(first, " ", ""), "\t", "")
+	return first == "multipart" || strings.HasPrefix(first, "multipart/")
+}
+
+// headerLooksLikeAttachment 在头部解析失败时做保守判定：Content-Disposition 的
+// 类型是 attachment，或原始头里出现了 filename/name 参数。宁可把一个可疑 part
+// 当作附件归档，也不要让整封邮件因为一个坏 part 被拦下。
+func headerLooksLikeAttachment(header textproto.MIMEHeader) bool {
+	disposition := strings.TrimSpace(header.Get("Content-Disposition"))
+	if first, _, _ := strings.Cut(disposition, ";"); strings.EqualFold(strings.TrimSpace(first), "attachment") {
+		return true
+	}
+	for _, value := range []string{disposition, header.Get("Content-Type")} {
+		for name := range scanMediaParameters(value) {
+			if name == "filename" || strings.HasPrefix(name, "filename*") ||
+				name == "name" || strings.HasPrefix(name, "name*") {
+				return true
+			}
+		}
+		lowered := strings.ToLower(value)
+		if strings.Contains(lowered, "filename") || strings.Contains(lowered, "name=") || strings.Contains(lowered, "name*=") {
+			return true
+		}
+	}
+	return false
 }
 
 func parseContentType(value string) (string, map[string]string, error) {
@@ -403,8 +478,9 @@ func percentDecode(value string) ([]byte, bool) {
 	return []byte(decoded), true
 }
 
-// scanMediaParameters 只用于从原始头捡回 RFC 2231 扩展参数；标准库已经校验过整个
-// 头，因此这里遇到无法理解的部分就停止，不改变既有解析结果。
+// scanMediaParameters 只用于从原始头捡回 RFC 2231 扩展参数。它也会在标准库解析
+// 失败时被调用（例如判定畸形头是否像附件），因此必须容忍畸形输入；遇到无法理解
+// 的部分就停止，不改变既有解析结果。
 func scanMediaParameters(rawHeader string) map[string]string {
 	parameters := make(map[string]string)
 	index := strings.IndexByte(rawHeader, ';')
@@ -522,6 +598,7 @@ func parseErrorCode(err error) string {
 	case errors.Is(err, errAttachmentLimit):
 		return "email_attachment_limit_exceeded"
 	case errors.Is(err, errAttachmentDecode):
+		// walk 已在附件级消费该错误；保留映射作为防御，当前消息级不再产生此码。
 		return "email_attachment_decode_failed"
 	default:
 		return "email_mime_invalid"

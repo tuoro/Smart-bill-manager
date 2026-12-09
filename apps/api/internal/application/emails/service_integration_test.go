@@ -449,6 +449,259 @@ func TestEmailArchiveDecodesRFC2231GBKAttachmentName(t *testing.T) {
 	}
 }
 
+type syntheticRawEmailPart struct {
+	headers []string
+	body    string
+}
+
+func syntheticRawEmail(subject string, parts []syntheticRawEmailPart) []byte {
+	lines := []string{
+		"From: sender@example.invalid",
+		"To: finance@example.invalid",
+		"Subject: " + subject,
+		"Date: Sun, 31 Aug 2026 10:20:30 +0800",
+		"Content-Type: multipart/mixed; boundary=synthetic-raw",
+		"",
+	}
+	for _, part := range parts {
+		lines = append(lines, "--synthetic-raw")
+		lines = append(lines, part.headers...)
+		lines = append(lines, "", part.body)
+	}
+	lines = append(lines, "--synthetic-raw--", "")
+	return []byte(strings.Join(lines, "\r\n"))
+}
+
+func TestEmailArchiveIsolatesAttachmentFailures(t *testing.T) {
+	pdfInfo := filepath.Join(t.TempDir(), "pdfinfo")
+	if err := os.WriteFile(pdfInfo, []byte("#!/bin/sh\nprintf 'Pages: 1\\nEncrypted: no\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newEmailIntegrationFixtureWithPDFInfo(t, pdfInfo)
+	source := fixture.registerSource(t, "email-source-attachment-isolation")
+	goodPDF := []byte("%PDF-1.7\nsynthetic good pdf\n")
+	// 未加引号的原始 GBK 文件名；Content-Disposition 参数解析会失败。
+	rawGBKName := string([]byte{0xb5, 0xe7, 0xd7, 0xd3, 0xb7, 0xa2, 0xc6, 0xb1, '.', 'p', 'd', 'f'})
+	raw := syntheticRawEmail("隔离测试", []syntheticRawEmailPart{
+		{
+			headers: []string{
+				`Content-Type: application/pdf; name="bad-base64.pdf"`,
+				`Content-Disposition: attachment; filename="bad-base64.pdf"`,
+				"Content-Transfer-Encoding: base64",
+			},
+			body: "!!!not-base64!!!",
+		},
+		{
+			headers: []string{
+				`Content-Type: application/pdf; name="unknown-cte.pdf"`,
+				`Content-Disposition: attachment; filename="unknown-cte.pdf"`,
+				"Content-Transfer-Encoding: x-private",
+			},
+			body: "bytes",
+		},
+		{
+			headers: []string{
+				"Content-Type: application/pdf",
+				"Content-Disposition: attachment; filename=" + rawGBKName,
+			},
+			body: "bytes",
+		},
+		{
+			headers: []string{"Content-Type: text/plain; charset"},
+			body:    "plain body",
+		},
+		{
+			headers: []string{
+				`Content-Type: application/pdf; name="good.pdf"`,
+				`Content-Disposition: attachment; filename="good.pdf"`,
+				"Content-Transfer-Encoding: base64",
+			},
+			body: base64.StdEncoding.EncodeToString(goodPDF),
+		},
+	})
+	result, err := fixture.service.Archive(context.Background(), ArchiveInput{
+		TenantID: fixture.tenant.TenantID, EmailSourceID: source.ID,
+		ExternalMessageKey: strings.Repeat("e", 64), ReceivedAt: fixture.now,
+		Raw: bytes.NewReader(raw), RequestID: "attachment-isolation",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != domain.EmailMessageArchived || len(result.Attachments) != 4 {
+		t.Fatalf("archive result = %#v", result)
+	}
+	if result.Attachments[0].SafeReasonCode != "attachment_decode_failed" ||
+		result.Attachments[1].SafeReasonCode != "attachment_decode_failed" ||
+		result.Attachments[2].SafeReasonCode != "attachment_header_invalid" ||
+		result.Attachments[2].OriginalName != "附件-003" {
+		t.Fatalf("failure attachments = %#v", result.Attachments)
+	}
+	if result.Attachments[3].ProcessingStatus != domain.EmailAttachmentQueued ||
+		result.Attachments[3].SafeReasonCode != "" || result.Attachments[3].DocumentID == "" || result.Attachments[3].JobID == "" {
+		t.Fatalf("good attachment = %#v", result.Attachments[3])
+	}
+
+	rows, err := fixture.store.DB().Query(`
+		SELECT part_index, original_name, processing_status, COALESCE(safe_reason_code, ''),
+		       size_bytes, COALESCE(storage_key, ''), COALESCE(document_id, '')
+		FROM email_attachments
+		WHERE tenant_id = ? AND email_message_id = ?
+		ORDER BY part_index
+	`, fixture.tenant.TenantID, result.MessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	type storedAttachment struct {
+		name, status, reason, storage, document string
+		size                                    int64
+	}
+	stored := map[int]storedAttachment{}
+	for rows.Next() {
+		var partIndex int
+		var item storedAttachment
+		if err := rows.Scan(&partIndex, &item.name, &item.status, &item.reason, &item.size, &item.storage, &item.document); err != nil {
+			t.Fatal(err)
+		}
+		stored[partIndex] = item
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 4 {
+		t.Fatalf("stored attachments = %#v", stored)
+	}
+	for index, wantReason := range map[int]string{1: "attachment_decode_failed", 2: "attachment_decode_failed", 3: "attachment_header_invalid"} {
+		item := stored[index]
+		if item.status != "archived_only" || item.reason != wantReason || item.size != 0 || item.storage != "" || item.document != "" {
+			t.Fatalf("stored attachment %d = %#v", index, item)
+		}
+	}
+	if good := stored[4]; good.status != "queued" || good.reason != "" || good.size != int64(len(goodPDF)) || good.storage == "" || good.document == "" {
+		t.Fatalf("stored good attachment = %#v", good)
+	}
+	var jobKind, jobStatus, jobDocument string
+	if err := fixture.store.DB().QueryRow(`
+		SELECT kind, status, document_id FROM processing_jobs WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, result.Attachments[3].JobID).Scan(&jobKind, &jobStatus, &jobDocument); err != nil {
+		t.Fatal(err)
+	}
+	if jobKind != "document_process" || jobStatus != "queued" || jobDocument != result.Attachments[3].DocumentID {
+		t.Fatalf("job kind=%q status=%q document=%q", jobKind, jobStatus, jobDocument)
+	}
+	var documents, jobs int
+	if err := fixture.store.DB().QueryRow(`
+		SELECT (SELECT count(*) FROM documents WHERE tenant_id = ?),
+		       (SELECT count(*) FROM processing_jobs WHERE tenant_id = ?)
+	`, fixture.tenant.TenantID, fixture.tenant.TenantID).Scan(&documents, &jobs); err != nil || documents != 1 || jobs != 1 {
+		t.Fatalf("documents=%d jobs=%d error=%v", documents, jobs, err)
+	}
+	var subject, messageStatus string
+	if err := fixture.store.DB().QueryRow(`
+		SELECT subject, status FROM email_messages WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&subject, &messageStatus); err != nil {
+		t.Fatal(err)
+	}
+	if subject != "隔离测试" || messageStatus != "archived" {
+		t.Fatalf("message subject=%q status=%q", subject, messageStatus)
+	}
+}
+
+func TestEmailArchiveBlockedMessageKeepsSafeHeaders(t *testing.T) {
+	fixture := newEmailIntegrationFixture(t)
+	source := fixture.registerSource(t, "email-source-blocked-headers")
+	raw := []byte(strings.Join([]string{
+		"From: sender@example.invalid",
+		"To: finance@example.invalid",
+		"Subject: 无边界邮件",
+		"Date: Sun, 31 Aug 2026 10:20:30 +0800",
+		"Content-Type: multipart/mixed",
+		"",
+		"body",
+	}, "\r\n"))
+	result, err := fixture.service.Archive(context.Background(), ArchiveInput{
+		TenantID: fixture.tenant.TenantID, EmailSourceID: source.ID,
+		ExternalMessageKey: strings.Repeat("f", 64), ReceivedAt: fixture.now,
+		Raw: bytes.NewReader(raw), RequestID: "blocked-headers",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != domain.EmailMessageBlocked || result.SafeErrorCode != "email_mime_invalid" || len(result.Attachments) != 0 {
+		t.Fatalf("blocked result = %#v", result)
+	}
+	var subject, sender, status, errorCode string
+	var sentAt time.Time
+	if err := fixture.store.DB().QueryRow(`
+		SELECT subject, sender_address, sent_at, status, safe_error_code
+		FROM email_messages WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&subject, &sender, &sentAt, &status, &errorCode); err != nil {
+		t.Fatal(err)
+	}
+	if subject != "无边界邮件" || sender != "sender@example.invalid" ||
+		!sentAt.Equal(time.Date(2026, 8, 31, 2, 20, 30, 0, time.UTC)) ||
+		status != "blocked" || errorCode != "email_mime_invalid" {
+		t.Fatalf("blocked message = subject=%q sender=%q sent=%s status=%q code=%q", subject, sender, sentAt, status, errorCode)
+	}
+	var attachments int
+	if err := fixture.store.DB().QueryRow(`
+		SELECT count(*) FROM email_attachments WHERE tenant_id = ? AND email_message_id = ?
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&attachments); err != nil || attachments != 0 {
+		t.Fatalf("blocked attachments = %d error=%v", attachments, err)
+	}
+}
+
+func TestEmailArchiveBlocksAttachmentLimitAndKeepsHeaders(t *testing.T) {
+	fixture := newEmailIntegrationFixture(t)
+	source := fixture.registerSource(t, "email-source-attachment-limit")
+	parts := make([]syntheticRawEmailPart, 0, domain.MaxEmailAttachments+1)
+	for index := 0; index <= domain.MaxEmailAttachments; index++ {
+		name := fmt.Sprintf("f-%03d.txt", index)
+		parts = append(parts, syntheticRawEmailPart{
+			headers: []string{
+				`Content-Type: text/plain; name="` + name + `"`,
+				`Content-Disposition: attachment; filename="` + name + `"`,
+			},
+			body: "value",
+		})
+	}
+	result, err := fixture.service.Archive(context.Background(), ArchiveInput{
+		TenantID: fixture.tenant.TenantID, EmailSourceID: source.ID,
+		ExternalMessageKey: strings.Repeat("9", 64), ReceivedAt: fixture.now,
+		Raw: bytes.NewReader(syntheticRawEmail("超限邮件", parts)), RequestID: "attachment-limit",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != domain.EmailMessageBlocked || result.SafeErrorCode != "email_attachment_limit_exceeded" || len(result.Attachments) != 0 {
+		t.Fatalf("limit result = %#v", result)
+	}
+	var subject, sender, status, errorCode string
+	var sentAt time.Time
+	if err := fixture.store.DB().QueryRow(`
+		SELECT subject, sender_address, sent_at, status, safe_error_code
+		FROM email_messages WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&subject, &sender, &sentAt, &status, &errorCode); err != nil {
+		t.Fatal(err)
+	}
+	if subject != "超限邮件" || sender != "sender@example.invalid" ||
+		!sentAt.Equal(time.Date(2026, 8, 31, 2, 20, 30, 0, time.UTC)) ||
+		status != "blocked" || errorCode != "email_attachment_limit_exceeded" {
+		t.Fatalf("limit message = subject=%q sender=%q sent=%s status=%q code=%q", subject, sender, sentAt, status, errorCode)
+	}
+	var attachments, documents, jobs int
+	if err := fixture.store.DB().QueryRow(`
+		SELECT (SELECT count(*) FROM email_attachments WHERE tenant_id = ? AND email_message_id = ?),
+		       (SELECT count(*) FROM documents WHERE tenant_id = ?),
+		       (SELECT count(*) FROM processing_jobs WHERE tenant_id = ?)
+	`, fixture.tenant.TenantID, result.MessageID, fixture.tenant.TenantID, fixture.tenant.TenantID).Scan(&attachments, &documents, &jobs); err != nil {
+		t.Fatal(err)
+	}
+	if attachments != 0 || documents != 0 || jobs != 0 {
+		t.Fatalf("limit persisted attachments=%d documents=%d jobs=%d", attachments, documents, jobs)
+	}
+}
+
 func TestEmailArchivePaginationConcurrencyAndBlockedMessages(t *testing.T) {
 	fixture := newEmailIntegrationFixture(t)
 	source := fixture.registerSource(t, "email-source-pagination")

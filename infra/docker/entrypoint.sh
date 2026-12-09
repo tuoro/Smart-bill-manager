@@ -3,11 +3,16 @@ set -eu
 
 fail() {
   printf '%s\n' "entrypoint: $1" >&2
+  if [ "$#" -gt 1 ]; then
+    printf '%s\n' "entrypoint: $2" >&2
+  fi
   exit 1
 }
 
 source_file=/run/secrets/sbm_master_key
-persisted_secrets_dir=/var/lib/sbm/secrets
+data_root=/var/lib/sbm
+data_dir=${data_root}/objects
+persisted_secrets_dir=${data_root}/secrets
 persisted_master_key=${persisted_secrets_dir}/master-key
 target_dir=/run/sbm-secrets
 target_file=${target_dir}/master-key
@@ -33,6 +38,20 @@ case "$1" in
     ;;
 esac
 
+if [ "$needs_objects" = true ]; then
+  # 原件目录必须来自挂载卷，否则容器替换后 objects 会留在可写层里。
+  # 新部署挂载整个 /var/lib/sbm；旧版只挂 objects 子目录也继续接受。
+  if ! is_mountpoint "$data_root" && ! is_mountpoint "$data_dir"; then
+    fail data_directory_not_persistent \
+      "mount a persistent volume at /var/lib/sbm (recommended: -v sbm-data:/var/lib/sbm) or at /var/lib/sbm/objects for the legacy objects-only layout; otherwise uploaded objects will be lost when the container is replaced"
+  fi
+  if is_mountpoint "$data_root" && is_mountpoint "$data_dir"; then
+    # 一行提示；有意单独挂载 objects 的旧部署可以忽略，否则很可能是旧镜像
+    # 留下的匿名卷。迁移步骤在 docs/deployment.md 的「原件目录迁移」一节。
+    printf '%s\n' 'entrypoint: warning: /var/lib/sbm and /var/lib/sbm/objects are both mount points; if you intentionally use a separate objects volume (for example an existing sbm_objects volume), you can ignore this warning; otherwise this is likely an anonymous volume left by an older image, and its contents must be migrated as described in docs/deployment.md, section "原件目录迁移"' >&2
+  fi
+fi
+
 [ ! -L "$target_dir" ] || fail secret_target_invalid
 mkdir -p "$target_dir" || fail secret_target_unavailable
 [ -d "$target_dir" ] || fail secret_target_invalid
@@ -44,9 +63,9 @@ if [ "$needs_objects" = true ]; then
   # 应用自身写入的首启配置目录。它与放主密钥的 secrets 目录分开：secrets 由
   # root 管理、应用只能穿越，避免被攻破的应用覆盖主密钥。
   #
-  # 只在 /var/lib/sbm 可写时创建。Compose 契约只挂载 objects 子目录，
-  # /var/lib/sbm 位于只读根上；那条路径的数据库连接来自环境变量，不需要该目录，
-  # 因此创建失败不视为错误。
+  # 只在 /var/lib/sbm 可写时创建。新部署挂载整个 /var/lib/sbm；旧版只挂
+  # objects 子目录时 /var/lib/sbm 位于只读根上，那条路径的数据库连接来自
+  # 环境变量，不需要该目录，因此创建失败不视为错误。
   config_dir=/var/lib/sbm/config
   [ ! -L "$config_dir" ] || fail config_directory_invalid
   if mkdir -p "$config_dir" 2>/dev/null; then
@@ -58,7 +77,6 @@ if [ "$needs_objects" = true ]; then
     chown sbm:sbm "$config_dir" || fail config_directory_permissions
   fi
 
-  data_dir=/var/lib/sbm/objects
   [ ! -L "$data_dir" ] || fail data_directory_invalid
   mkdir -p "$data_dir" || fail data_directory_unavailable
   [ -d "$data_dir" ] || fail data_directory_invalid
@@ -70,7 +88,7 @@ fi
 if [ "$needs_master" = true ] && [ ! -e "$source_file" ] && [ ! -L "$source_file" ]; then
   # 未挂载 secret 时使用持久卷内的主密钥；不存在则首次生成。
   # 仅在该目录确实来自挂载卷时允许，避免密钥写进容器可写层后随容器一起丢失。
-  if ! is_mountpoint /var/lib/sbm && ! is_mountpoint "$persisted_secrets_dir"; then
+  if ! is_mountpoint "$data_root" && ! is_mountpoint "$persisted_secrets_dir"; then
     fail master_key_storage_not_persistent
   fi
   mkdir -p "$persisted_secrets_dir" || fail master_key_storage_unavailable

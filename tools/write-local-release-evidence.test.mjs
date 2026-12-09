@@ -51,7 +51,7 @@ function reports() {
     server_cpu_limit: 2,
     server_memory_limit_bytes: 3584 * 1024 * 1024,
     database_location: "named-volume:sbm_postgres_data",
-    object_storage_location: "named-volume:sbm_objects",
+    object_storage_location: "named-volume:sbm_data",
     provider_latency: "excluded-measured-by-memory-gate",
   };
   const browserIdentity = {

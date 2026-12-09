@@ -140,7 +140,7 @@ services:
       SBM_SESSION_TTL: ${SBM_SESSION_TTL:-168h}
       SBM_AI_CONCURRENCY: ${SBM_AI_CONCURRENCY:-2}
     volumes:
-      - sbm_objects:/var/lib/sbm/objects
+      - sbm_data:/var/lib/sbm
     secrets:
       - sbm_master_key
       - sbm_postgres_runtime_password
@@ -173,7 +173,7 @@ services:
 
 volumes:
   sbm_postgres_data:
-  sbm_objects:
+  sbm_data:
 
 networks:
   database:

@@ -428,7 +428,7 @@ export function validateRuntimeSecurity(
       host.Memory === 3584 * 1024 * 1024,
     mounts:
       mounts.length === 5 &&
-      requiredMount(mounts, "volume", "/var/lib/sbm/objects", true) &&
+      requiredMount(mounts, "volume", "/var/lib/sbm", true) &&
       requiredMount(mounts, "bind", "/run/secrets/sbm_master_key", false) &&
       requiredMount(mounts, "bind", "/run/secrets/sbm_postgres_runtime_password", false) &&
       requiredMount(mounts, "bind", "/run/secrets/sbm_owner_password", false) &&

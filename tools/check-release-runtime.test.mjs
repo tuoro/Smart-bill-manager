@@ -119,7 +119,7 @@ test("runtime security accepts the frozen container shape", () => {
       },
     },
     Mounts: [
-      { Type: "volume", Destination: "/var/lib/sbm/objects", RW: true },
+      { Type: "volume", Destination: "/var/lib/sbm", RW: true },
       { Type: "bind", Destination: "/run/secrets/sbm_master_key", RW: false },
       {
         Type: "bind",
@@ -203,6 +203,17 @@ test("runtime security accepts the frozen container shape", () => {
     },
   );
   assert.equal(result.passed, true);
+  const oldObjectsLayout = structuredClone(app);
+  oldObjectsLayout.Mounts[0].Destination = "/var/lib/sbm/objects";
+  assert.equal(
+    validateRuntimeSecurity(oldObjectsLayout, provider, { Internal: true }, metadata, 0, {
+      image: "smart-bill-manager:local",
+      imageID: app.Image,
+      exerciseID: "123e4567-e89b-42d3-a456-426614174000",
+      server: "http://127.0.0.1:8080",
+    }).passed,
+    false,
+  );
   app.HostConfig.ReadonlyRootfs = false;
   assert.equal(
     validateRuntimeSecurity(app, provider, { Internal: true }, metadata, 0, {

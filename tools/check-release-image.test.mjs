@@ -43,7 +43,7 @@ function composeFixture() {
       "/tmp:rw,noexec,nosuid,nodev,size=268435456",
       "/run/sbm-secrets:rw,noexec,nosuid,nodev,size=65536,mode=0700",
     ],
-    volumes: [{ target: "/var/lib/sbm/objects" }],
+    volumes: [{ target: "/var/lib/sbm" }],
     cap_drop: ["ALL"],
     cap_add: ["CHOWN", "DAC_OVERRIDE", "SETGID", "SETUID"],
     security_opt: ["no-new-privileges:true"],
@@ -109,7 +109,7 @@ function composeFixture() {
   const base = {
     name: "smart-bill-manager",
     services: { app, database, provision, migrate },
-    volumes: { sbm_postgres_data: {}, sbm_objects: {} },
+    volumes: { sbm_postgres_data: {}, sbm_data: {} },
     networks: { database: { internal: true } },
     secrets: {
       sbm_master_key: {},
@@ -229,9 +229,7 @@ test("image release policy requires runtime assets and excludes toolchains", () 
       WorkingDir: "/app",
       User: "root",
       ExposedPorts: { "8080/tcp": {} },
-      Volumes: {
-        "/var/lib/sbm/objects": {},
-      },
+      Volumes: {},
       Healthcheck: {
         Test: [
           "CMD-SHELL",
@@ -295,6 +293,12 @@ test("image release policy requires runtime assets and excludes toolchains", () 
   assert.equal(
     validateImage(inspected, inventory, head, releaseInput).passed,
     true,
+  );
+  const withObjectsVolume = structuredClone(inspected);
+  withObjectsVolume.Config.Volumes = { "/var/lib/sbm/objects": {} };
+  assert.equal(
+    validateImage(withObjectsVolume, inventory, head, releaseInput).passed,
+    false,
   );
   const missingAllocationMigration = inventory.replace(
     "/app/migrations/0008_allocation_search_and_bad_debt.sql\n",

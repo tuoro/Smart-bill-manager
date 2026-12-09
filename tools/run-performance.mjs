@@ -445,7 +445,7 @@ export function parseArguments(argumentsList) {
   }
   if (
     values.get("database-location") !== "named-volume:sbm_postgres_data" ||
-    values.get("object-storage-location") !== "named-volume:sbm_objects" ||
+    values.get("object-storage-location") !== "named-volume:sbm_data" ||
     values.get("provider-latency-note") !==
       "excluded-measured-by-memory-gate" ||
     !/^v?\d+\.\d+(?:\.\d+)?(?:[-+][a-z0-9.-]+)?$/i.test(

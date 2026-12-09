@@ -107,7 +107,6 @@ ENV SBM_POSTGRES_HOST=smart-bill-manager-db \
     POPPLER_DATADIR=/opt/sbm-poppler/share/poppler
 
 USER root
-VOLUME ["/var/lib/sbm/objects"]
 EXPOSE 8080
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=6 \

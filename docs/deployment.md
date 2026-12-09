@@ -110,7 +110,7 @@ docker restart smart-bill-manager
 
 **主密钥。** 未挂载 `/run/secrets/sbm_master_key` 时，入口脚本在 `/var/lib/sbm/secrets/master-key` 生成一份并在日志中提示。**必须把它单独备份出去**——丢失后已保存的 Provider API Key 无法恢复。注意它和数据在同一个卷里，因此备份时必须把它复制到另一处单独保管，不能只依赖卷本身。
 
-为避免密钥写进容器可写层后随容器一起丢失，入口脚本要求 `/var/lib/sbm` 或 `/var/lib/sbm/secrets` 确实来自挂载卷，否则以 `master_key_storage_not_persistent` 失败。上面的 `-v sbm-data:/var/lib/sbm` 满足该条件。
+为避免密钥写进容器可写层后随容器一起丢失，入口脚本要求 `/var/lib/sbm` 或 `/var/lib/sbm/secrets` 确实来自挂载卷，否则以 `master_key_storage_not_persistent` 失败。上面的 `-v sbm-data:/var/lib/sbm` 满足该条件。原件目录还受入口持久化守卫和启动一致性守卫保护，旧匿名卷的迁移见[「原件目录迁移」](#原件目录迁移)。
 
 **升级。** 换用新版本镜像重建应用容器即可，但**迁移不会自动执行**。检测到未执行的迁移时应用拒绝启动，并给出待执行条数：
 
@@ -202,6 +202,208 @@ docker run -d --name smart-bill-manager \
 
 PostgreSQL 容器可以独立升级，但跨大版本需要 `pg_upgrade` 或 dump/restore，不能直接把新版本指向旧数据目录。
 
+
+## 原件目录迁移
+
+### 谁受影响
+
+v0.7.0 及更早版本的镜像在 `/var/lib/sbm/objects` 上声明了匿名卷。如果这些部署同时按 README 只挂载 `sbm-data:/var/lib/sbm`，Docker 会在具名数据卷之上再叠一个匿名卷，上传的原件实际存在匿名卷里。升级到不再声明该卷的版本后，新容器看到的 `objects/` 是空的；启动守卫会以 `objects_directory_mismatch` 拒绝启动。
+
+如果旧部署只挂了 `sbm_objects:/var/lib/sbm/objects`（v0.3.x 的单独对象卷布局），不在此列：新版本仍接受这种布局，见文末。迁移前先按[备份与恢复说明](backup-restore.md)创建并独立验证认证备份；迁移操作不替代备份。
+
+### 自查
+
+默认容器名是 `smart-bill-manager`（README 的 `docker run` 和 Compose 都设置了 `container_name: smart-bill-manager`）。查看挂载点：
+
+```sh
+docker inspect --format '{{range .Mounts}}{{println .Name "->" .Destination}}{{end}}' smart-bill-manager
+```
+
+如果 `/var/lib/sbm/objects` 对应的 `Name` 是一串 64 位十六进制哈希（而不是 `sbm-data`），这是 Docker 创建的匿名卷，需要迁移。输出为空表示没有单独挂 `objects`，通常不需要迁移。
+
+### 迁移前停止应用
+
+```sh
+APP_CONTAINER=smart-bill-manager
+OLD_IMAGE='ghcr.io/tuoro/smart-bill-manager:v0.7.0'
+DATA_VOLUME=sbm-data
+docker stop "$APP_CONTAINER"
+```
+
+不要先执行 `docker rm`、`docker compose down -v` 或删除任何卷；旧容器和旧匿名卷就是迁移源，确认新容器数据无误之前必须保留。
+
+### docker run 部署
+
+用旧镜像、旧容器的 `--volumes-from` 和同一个 `sbm-data` 卷做一次复制：
+
+```sh
+docker run --rm \
+  --volumes-from "$APP_CONTAINER" \
+  -v "$DATA_VOLUME":/migrate \
+  --user 0 --entrypoint sh "$OLD_IMAGE" \
+  -c 'mkdir -p /migrate/objects && cp -a /var/lib/sbm/objects/. /migrate/objects/'
+```
+
+核对两边的文件数：
+
+```sh
+docker run --rm \
+  --volumes-from "$APP_CONTAINER" \
+  -v "$DATA_VOLUME":/migrate \
+  --user 0 --entrypoint sh "$OLD_IMAGE" -c '
+    old=$(find /var/lib/sbm/objects -type f | wc -l)
+    new=$(find /migrate/objects -type f | wc -l)
+    printf "old=%s new=%s\n" "$old" "$new"
+    test "$old" = "$new"
+  '
+```
+
+数字一致后删旧容器，用新镜像按 README 的 `docker run` 重建：
+
+```sh
+docker rm "$APP_CONTAINER"
+NEW_IMAGE='ghcr.io/tuoro/smart-bill-manager:<新版本>'
+docker run -d --name smart-bill-manager \
+  --restart unless-stopped --init --stop-timeout 20 \
+  -p 127.0.0.1:8080:8080 \
+  -v sbm-data:/var/lib/sbm \
+  "$NEW_IMAGE"
+```
+
+打开一张旧单据或执行一次备份，确认原件可读后，再删除旧匿名卷（见下）。
+
+### Compose 部署
+
+Compose 的具名数据卷默认是 `smart-bill-manager_sbm-data`（项目名 `smart-bill-manager` + 卷名 `sbm-data`）。先停应用：
+
+```sh
+docker compose stop smart-bill-manager
+OLD_IMAGE='ghcr.io/tuoro/smart-bill-manager:v0.7.0'
+COMPOSE_DATA_VOLUME=smart-bill-manager_sbm-data
+docker run --rm \
+  --volumes-from smart-bill-manager \
+  -v "$COMPOSE_DATA_VOLUME":/migrate \
+  --user 0 --entrypoint sh "$OLD_IMAGE" \
+  -c 'mkdir -p /migrate/objects && cp -a /var/lib/sbm/objects/. /migrate/objects/'
+```
+
+核对两边的文件数：
+
+```sh
+docker run --rm \
+  --volumes-from smart-bill-manager \
+  -v "$COMPOSE_DATA_VOLUME":/migrate \
+  --user 0 --entrypoint sh "$OLD_IMAGE" -c '
+    old=$(find /var/lib/sbm/objects -type f | wc -l)
+    new=$(find /migrate/objects -type f | wc -l)
+    printf "old=%s new=%s\n" "$old" "$new"
+    test "$old" = "$new"
+  '
+```
+
+数字一致后，把 Compose 文件里应用服务的 `image` 改成新版本，只重建应用服务：
+
+```sh
+docker compose up -d smart-bill-manager
+```
+
+**必须先迁移、再换镜像。**新镜像不再声明 `objects` 卷，Compose 重建容器时不会把旧匿名卷挂到新容器上；如果先换了镜像，新容器只看得到 `sbm-data`，启动守卫会以 `objects_directory_mismatch` 拒绝启动，这时按下面「新版本已经拒绝启动」一节恢复。只写应用服务名，数据库容器不用重建。确认新容器能打开旧单据或完成备份后，再删除旧卷。
+
+### 确认后删除旧匿名卷
+
+从之前的 `docker inspect` 输出或 `docker volume ls -f dangling=true` 找到那串 64 位十六进制名称；确认新容器已能打开旧单据或完成备份后：
+
+```sh
+ANON_VOLUME='<匿名卷名>'
+docker volume rm "$ANON_VOLUME"
+```
+
+旧卷未挂载在新容器上时才能删除。若已经不存在，命令报 not found 可以忽略。
+
+### 新版本已经拒绝启动（objects_directory_mismatch）
+
+如果已经升级，日志出现：
+
+```text
+objects_directory_mismatch: 抽样检查了 N 个最近的原件引用，但在 /var/lib/sbm/objects 中一个都找不到。最常见的原因是升级时旧镜像留下的匿名卷没有挂上；请按 docs/deployment.md 的「原件目录迁移」恢复后再启动。
+```
+
+说明数据库有原件引用、当前 `objects/` 是空的。`restart` 策略会让应用反复重启并重复打出这条错误，先停掉应用（`docker stop smart-bill-manager`，Compose 用 `docker compose stop smart-bill-manager`），再用 dangling 卷找旧原件：
+
+```sh
+docker volume ls -f dangling=true
+```
+
+可能不止一个 dangling 卷。逐个挂进临时容器数文件，并用 `docker volume inspect -f '{{.CreatedAt}}' <卷名>` 看创建时间：要找的是有文件、创建于原部署时间的那一个。
+
+```sh
+ANON_VOLUME='<64位十六进制卷名>'
+OLD_IMAGE='ghcr.io/tuoro/smart-bill-manager:v0.7.0'
+docker run --rm -v "$ANON_VOLUME":/from --user 0 --entrypoint sh "$OLD_IMAGE" -c 'find /from -type f | wc -l'
+```
+
+有非零文件数后，复制到 `sbm-data` 的 `objects/`：
+
+```sh
+docker run --rm \
+  -v "$ANON_VOLUME":/from \
+  -v sbm-data:/to \
+  --user 0 --entrypoint sh "$OLD_IMAGE" \
+  -c 'mkdir -p /to/objects && cp -a /from/. /to/objects/'
+```
+
+Compose 用户把 `sbm-data:/to` 换成 `smart-bill-manager_sbm-data:/to`。核对两边的文件数：
+
+```sh
+docker run --rm \
+  -v "$ANON_VOLUME":/from \
+  -v sbm-data:/to \
+  --user 0 --entrypoint sh "$OLD_IMAGE" -c '
+    old=$(find /from -type f | wc -l)
+    new=$(find /to/objects -type f | wc -l)
+    printf "old=%s new=%s\n" "$old" "$new"
+    test "$old" = "$new"
+  '
+```
+
+数字一致后再启动应用（`docker start smart-bill-manager`，Compose 用 `docker compose up -d smart-bill-manager`）。确认能打开旧单据或完成备份后，按上一节删除旧匿名卷。
+
+### v0.3.x 的单独 objects 卷
+
+只挂 `sbm_objects:/var/lib/sbm/objects` 的旧布局仍被接受，不需要迁移：入口脚本允许 `/var/lib/sbm/objects` 作为挂载点，启动守卫也接受这种目录。若想改成单卷（卷名以 `docker volume ls` 为准；Compose 可能带项目前缀）：
+
+```sh
+OLD_IMAGE='ghcr.io/tuoro/smart-bill-manager:v0.7.0'
+docker run --rm \
+  -v sbm_objects:/from \
+  -v sbm-data:/to \
+  --user 0 --entrypoint sh "$OLD_IMAGE" \
+  -c 'mkdir -p /to/objects && cp -a /from/. /to/objects/'
+```
+
+核对计数后，把运行命令或 Compose 改成挂载 `sbm-data:/var/lib/sbm`，再启动；确认无误前不要删除 `sbm_objects`。
+
+### 错误码与提示
+
+- `data_directory_not_persistent`：`/var/lib/sbm` 和 `/var/lib/sbm/objects` 都不是挂载点。入口脚本同时输出：
+
+```text
+entrypoint: data_directory_not_persistent
+entrypoint: mount a persistent volume at /var/lib/sbm (recommended: -v sbm-data:/var/lib/sbm) or at /var/lib/sbm/objects for the legacy objects-only layout; otherwise uploaded objects will be lost when the container is replaced
+```
+
+- `objects_directory_mismatch`：数据库抽样中的原件在当前 objects 目录一个都找不到；完整文本见上一节，按本节迁移。
+- `objects_directory_unavailable`：检查抽样原件时目录不可读或键无法检查。完整文本形状为：
+
+```text
+objects_directory_unavailable: 无法检查抽样原件是否存在于 <objects 路径>；请检查目录权限后重试
+```
+
+- 同时挂载 `/var/lib/sbm` 和 `/var/lib/sbm/objects` 时，入口脚本向 stderr 打一行提示：
+
+```text
+entrypoint: warning: /var/lib/sbm and /var/lib/sbm/objects are both mount points; uploaded objects are stored in the separate volume at /var/lib/sbm/objects, not in the /var/lib/sbm volume; if you use a separate objects volume on purpose (for example an existing sbm_objects volume), you can ignore this warning; otherwise see docs/deployment.md, section "原件目录迁移"
+```
 
 ## 备份与恢复
 

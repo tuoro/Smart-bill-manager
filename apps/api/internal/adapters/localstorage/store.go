@@ -160,6 +160,23 @@ func (s *Store) Open(_ context.Context, storageKey string) (io.ReadCloser, error
 	return file, nil
 }
 
+// Exists 只检查 objects 目录下是否存在普通文件。它复用 objectPath 的键校验，
+// 并用 Lstat 避免把符号链接或目录误当成可读原件。
+func (s *Store) Exists(_ context.Context, storageKey string) (bool, error) {
+	location, err := s.objectPath(storageKey)
+	if err != nil {
+		return false, err
+	}
+	info, err := os.Lstat(location)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect object: %w", err)
+	}
+	return info.Mode().IsRegular(), nil
+}
+
 func (s *Store) Delete(_ context.Context, storageKey string) error {
 	location, err := s.objectPath(storageKey)
 	if err != nil {

@@ -520,15 +520,15 @@ export function validateCompose(base, acceptance, options, providerImageID) {
       ]) &&
       sameMembers(
         (app.volumes ?? []).map((volume) => volume.target),
-        ["/var/lib/sbm/objects"],
+        ["/var/lib/sbm"],
       ) &&
       sameMembers(Object.keys(base.volumes ?? {}), [
         "sbm_postgres_data",
-        "sbm_objects",
+        "sbm_data",
       ]) &&
       sameMembers(Object.keys(acceptance.volumes ?? {}), [
         "sbm_postgres_data",
-        "sbm_objects",
+        "sbm_data",
       ]),
   );
   gate(
@@ -825,15 +825,16 @@ export function validateImage(
           /^pg_restore=pg_restore \(PostgreSQL\) 17\./.test(entry),
         ),
   );
+  // 镜像不得声明 VOLUME。数据目录必须由部署者显式挂载；如果镜像在
+  // /var/lib/sbm/objects 上声明卷，Docker 会在显式数据卷之上再叠一个匿名卷，
+  // 换容器后原件就会脱离数据库。这里要求 Volumes 为空，防止回归。
   gate(
     failed,
     "runtime_metadata",
     inspected.Config?.WorkingDir === "/app" &&
       inspected.Config?.User === "root" &&
       inspected.Config?.ExposedPorts?.["8080/tcp"] !== undefined &&
-      sameMembers(Object.keys(inspected.Config?.Volumes ?? {}), [
-        "/var/lib/sbm/objects",
-      ]),
+      Object.keys(inspected.Config?.Volumes ?? {}).length === 0,
   );
   gate(
     failed,

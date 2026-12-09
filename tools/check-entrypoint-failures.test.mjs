@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseArguments } from "./check-entrypoint-failures.mjs";
+import {
+  entrypointCasePassed,
+  parseArguments,
+} from "./check-entrypoint-failures.mjs";
 import { inspectedImageMatches } from "./lib/local-release-command.mjs";
 
 test("entrypoint boundary checker requires a sibling isolated workspace", () => {
@@ -41,4 +44,31 @@ test("entrypoint checker binds execution to the inspected image ID", () => {
     false,
   );
   assert.equal(inspectedImageMatches(Buffer.from("not-json"), imageID), false);
+});
+
+test("entrypoint checker requires the expected data-directory failure code", () => {
+  const failure = {
+    expectedSuccess: false,
+    expectedFailureCode: "data_directory_not_persistent",
+  };
+  assert.equal(
+    entrypointCasePassed(
+      failure,
+      1,
+      Buffer.from("entrypoint: data_directory_not_persistent\n"),
+    ),
+    true,
+  );
+  assert.equal(
+    entrypointCasePassed(failure, 1, Buffer.from("entrypoint: other_failure\n")),
+    false,
+  );
+  assert.equal(
+    entrypointCasePassed({ expectedSuccess: true }, 0, Buffer.from("")),
+    true,
+  );
+  assert.equal(
+    entrypointCasePassed({ expectedSuccess: false }, 0, Buffer.from("")),
+    false,
+  );
 });

@@ -715,7 +715,7 @@ export function parseArguments(argumentsList) {
   }
   if (
     values.get("database-location") !== "named-volume:sbm_postgres_data" ||
-    values.get("object-storage-location") !== "named-volume:sbm_objects" ||
+    values.get("object-storage-location") !== "named-volume:sbm_data" ||
     !/^v?\d+\.\d+(?:\.\d+)?(?:[-+][a-z0-9.-]+)?$/i.test(
       values.get("compose-version"),
     )

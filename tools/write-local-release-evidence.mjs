@@ -529,7 +529,7 @@ function requireDeploymentIdentity(actual, expected) {
     actual?.server_cpu_limit !== 2 ||
     actual?.server_memory_limit_bytes !== 3584 * 1024 * 1024 ||
     actual?.database_location !== "named-volume:sbm_postgres_data" ||
-    actual?.object_storage_location !== "named-volume:sbm_objects" ||
+    actual?.object_storage_location !== "named-volume:sbm_data" ||
     !/^v?\d+\.\d+(?:\.\d+)?(?:[-+][a-z0-9.-]+)?$/i.test(
       actual?.compose_version ?? "",
     )

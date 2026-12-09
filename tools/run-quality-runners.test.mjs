@@ -55,7 +55,7 @@ const performanceArguments = [
   "--database-location",
   "named-volume:sbm_postgres_data",
   "--object-storage-location",
-  "named-volume:sbm_objects",
+  "named-volume:sbm_data",
   "--provider-latency-note",
   "excluded-measured-by-memory-gate",
 ];
@@ -109,7 +109,7 @@ test("performance and memory runners reject aliases and remote origins", () => {
     "--database-location",
     "named-volume:sbm_postgres_data",
     "--object-storage-location",
-    "named-volume:sbm_objects",
+    "named-volume:sbm_data",
   ];
   assert.equal(parseMemory(memoryArguments).model, "synthetic-local-release");
   assert.equal(parseMemory(memoryArguments).containerID, "d".repeat(64));

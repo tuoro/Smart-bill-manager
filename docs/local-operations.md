@@ -78,7 +78,7 @@ node tools/check-doc-consistency.mjs .
 - Compose 默认只发布 `127.0.0.1:8080`。除非另有 TLS、反向代理和生产授权，不得改成全接口监听。
 - `local` 模式只用于回环 HTTP，允许非 Secure Cookie；任何经网络暴露的运行必须使用 `production` 且 `SBM_COOKIE_SECURE=true`。本切片不提供 TLS、域名或部署授权。
 - 正常停止使用 Compose stop/down，不附带 `--volumes`。20 秒宽限期用于 API 和 Worker 收敛；超时或强杀后先检查 `processing`、`cancel_requested`、运行锁和恢复状态，再决定是否重启。
-- 应用根文件系统只读；应用进程的合法写入仅限数据库卷、对象卷和 `/tmp`。`/run/sbm-secrets` 仅允许 root 入口写入，必须为 `root:sbm 0710`，应用进程只能穿越且不可列出、创建、替换或删除文件。应用进程应为 UID/GID 10001，主密钥材料化文件应为单硬链接 `0600` 且归该用户所有；原始只读 secret 对应用用户不可读。
+- 应用根文件系统只读；应用进程的合法写入仅限数据库卷、单一数据卷 `/var/lib/sbm` 和 `/tmp`。`/run/sbm-secrets` 仅允许 root 入口写入，必须为 `root:sbm 0710`，应用进程只能穿越且不可列出、创建、替换或删除文件。应用进程应为 UID/GID 10001，主密钥材料化文件应为单硬链接 `0600` 且归该用户所有；原始只读 secret 对应用用户不可读。
 
 ## 健康与故障诊断
 

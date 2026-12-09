@@ -22,6 +22,7 @@ type ObjectStore interface {
 	Commit(ctx context.Context, staged StagedObject, storageKey string) error
 	Abort(ctx context.Context, staged StagedObject) error
 	Open(ctx context.Context, storageKey string) (io.ReadCloser, error)
+	Exists(ctx context.Context, storageKey string) (bool, error)
 	Delete(ctx context.Context, storageKey string) error
 }
 

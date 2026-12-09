@@ -50,14 +50,12 @@ async function main() {
     const cases = await createCases(options.workspace);
     const results = {};
     for (const entry of cases) {
-      const result = await runCase(options.image, entry.directory);
+      const result = await runCase(options.image, entry.directory, entry.dataMounted);
       commandOutputs.push(result.stdout, result.stderr);
       if (containsSecret([result.stdout, result.stderr], entry.scanValues)) {
         throw new SafeToolError("secret_detected");
       }
-      results[entry.name] = entry.expectedSuccess
-        ? result.code === 0
-        : result.code !== 0;
+      results[entry.name] = entrypointCasePassed(entry, result.code, result.stderr);
     }
     const report = {
       report_kind: "m4-entrypoint-failure-boundary-result",
@@ -82,6 +80,19 @@ async function main() {
     }
     await output.close();
   }
+}
+
+export function entrypointCasePassed(entry, exitCode, stderr) {
+  if (entry.expectedSuccess) {
+    return exitCode === 0;
+  }
+  if (entry.expectedFailureCode) {
+    return (
+      exitCode !== 0 &&
+      stderr.toString("utf8").includes(`entrypoint: ${entry.expectedFailureCode}`)
+    );
+  }
+  return exitCode !== 0;
 }
 
 export function parseArguments(argumentsList) {
@@ -139,6 +150,7 @@ async function createCases(workspace) {
     entries.push({
       name,
       directory,
+      dataMounted: true,
       expectedSuccess,
       scanValues: [content, databasePassword],
     });
@@ -156,6 +168,14 @@ async function createCases(workspace) {
     0o600,
     true,
   );
+  entries.push({
+    name: "data_directory_not_persistent",
+    directory: join(workspace, "valid_raw"),
+    dataMounted: false,
+    expectedSuccess: false,
+    expectedFailureCode: "data_directory_not_persistent",
+    scanValues: [valid, databasePassword],
+  });
   await addFileCase("empty", Buffer.alloc(0), 0o600);
   await addFileCase("too_large", Buffer.alloc(129, 0x61), 0o600);
   await addFileCase("invalid_format", Buffer.from("not-a-key", "utf8"), 0o600);
@@ -172,6 +192,7 @@ async function createCases(workspace) {
   entries.push({
     name: "symbolic_link",
     directory: symlinkDirectory,
+    dataMounted: true,
     expectedSuccess: false,
     scanValues: [valid, databasePassword],
   });
@@ -190,13 +211,14 @@ async function createCases(workspace) {
   entries.push({
     name: "multiple_hardlinks",
     directory: hardlinkDirectory,
+    dataMounted: true,
     expectedSuccess: false,
     scanValues: [valid, databasePassword],
   });
   return entries;
 }
 
-async function runCase(image, secretDirectory) {
+async function runCase(image, secretDirectory, dataMounted) {
   return runCaptured(
     "docker",
     [
@@ -227,6 +249,9 @@ async function runCase(image, secretDirectory) {
       "/tmp:rw,noexec,nosuid,nodev,size=16777216",
       "--tmpfs",
       "/run/sbm-secrets:rw,noexec,nosuid,nodev,size=65536,mode=0700",
+      ...(dataMounted
+        ? ["--tmpfs", "/var/lib/sbm:rw,noexec,nosuid,nodev,size=16777216"]
+        : []),
       "--mount",
       `type=bind,src=${secretDirectory},dst=/run/secrets,readonly`,
       "--entrypoint",
@@ -234,7 +259,7 @@ async function runCase(image, secretDirectory) {
       image,
       "/bin/sh",
       "-c",
-      "set -eu; test -r /run/sbm-secrets/master-key; test -r /run/sbm-secrets/postgres-runtime-password; test ! -w /run/sbm-secrets; test \"$(stat -c '%a:%u:%g' /run/sbm-secrets)\" = '710:0:10001'; test \"$(stat -c '%h:%a:%u:%g' /run/sbm-secrets/master-key)\" = '1:600:10001:10001'; test \"$(stat -c '%h:%a:%u:%g' /run/sbm-secrets/postgres-runtime-password)\" = '1:600:10001:10001'",
+      "set -eu; test -r /run/sbm-secrets/master-key; test -r /run/sbm-secrets/postgres-runtime-password; test ! -w /run/sbm-secrets; test \"$(stat -c '%a:%u:%g' /run/sbm-secrets)\" = '710:0:10001'; test \"$(stat -c '%h:%a:%u:%g' /run/sbm-secrets/master-key)\" = '1:600:10001:10001'; test \"$(stat -c '%h:%a:%u:%g' /run/sbm-secrets/postgres-runtime-password)\" = '1:600:10001:10001'; test -w /var/lib/sbm/objects",
     ],
     {
       cwd: "/tmp",

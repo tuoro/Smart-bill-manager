@@ -31,6 +31,7 @@ const BatchLimit = 50
 var (
 	ErrCredentialsRejected = errors.New("mailbox rejected the credentials")
 	ErrUnreachable         = errors.New("mailbox is unreachable")
+	ErrMailboxUnsafeLogin  = errors.New("mailbox requires client identification")
 )
 
 type Service struct {
@@ -305,6 +306,8 @@ func safeMessage(err error, c ports.EmailSourceConnection) string {
 		return "连接 " + c.IMAPHost + " 超时"
 	case errors.Is(err, ErrCredentialsRejected):
 		return "邮箱拒绝了登录，请检查用户名与密码（多数邮箱要用「授权码」而不是登录密码）"
+	case errors.Is(err, ErrMailboxUnsafeLogin):
+		return "邮箱拒绝了未标识的 IMAP 客户端，请确认 IMAP 已开启并使用「授权码」；若已使用授权码，请稍后重试或联系邮箱服务商"
 	case errors.Is(err, ErrUnreachable):
 		return "无法连接 " + c.IMAPHost + ":" + strconv.Itoa(c.IMAPPort) + "，请检查服务器地址、端口与加密方式"
 	default:

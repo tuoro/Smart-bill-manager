@@ -24,11 +24,22 @@ import (
 // 首次接入只回溯这么久：用户要的是最近的票，不是整个邮箱的历史。
 const InitialLookback = 30 * 24 * time.Hour
 
+// ID 只声明客户端身份，不包含用户、租户、邮箱、主机或部署信息。版本用固定
+// 协议常量，不引入构建参数。
+const (
+	imapClientIDName    = "smart-bill-manager"
+	imapClientIDVersion = "1"
+
+	defaultHandshakeWait = 5 * time.Second
+)
+
 type Client struct {
 	// TLSConfig 允许测试注入自签证书；生产用系统根证书。
 	TLSConfig *tls.Config
 	// AllowInsecure 只给测试用：对内存 IMAP 服务器走明文。生产永远为 false。
 	AllowInsecure bool
+	// HandshakeWait 只给测试缩短能力/ID 握手等待；生产默认 5s，不是构建参数。
+	HandshakeWait time.Duration
 	Now           func() time.Time
 }
 
@@ -41,7 +52,7 @@ func (c *Client) Probe(ctx context.Context, credentials ports.MailboxCredentials
 	}
 	defer client.Close()
 	if _, err := client.Select("INBOX", &goimap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
-		return fmt.Errorf("%w: open INBOX: %v", mailsync.ErrUnreachable, err)
+		return openInboxError(err)
 	}
 	_ = client.Logout().Wait()
 	return nil
@@ -61,7 +72,7 @@ func (c *Client) FetchNew(
 	defer client.Close()
 	selected, err := client.Select("INBOX", &goimap.SelectOptions{ReadOnly: true}).Wait()
 	if err != nil {
-		return state, fmt.Errorf("%w: open INBOX: %v", mailsync.ErrUnreachable, err)
+		return state, openInboxError(err)
 	}
 	// UIDVALIDITY 变了说明服务器重编了号，旧游标作废，按首次接入处理。
 	criteria := &goimap.SearchCriteria{}
@@ -152,7 +163,69 @@ func (c *Client) connect(ctx context.Context, credentials ports.MailboxCredentia
 		client.Close()
 		return nil, fmt.Errorf("%w: %v", mailsync.ErrCredentialsRejected, sanitize(err))
 	}
+	// 登录后显式发一次 CAPABILITY，避免 go-imap 在 Login.Wait 返回后才重置能力
+	// 缓存造成的竞态；这样能确定拿到的是登录后的能力列表。只有声明 ID 才发送。
+	if caps, ok := c.capabilityWithin(client); ok && caps.Has(goimap.CapID) {
+		c.sendIDWithin(client)
+	}
 	return client, nil
+}
+
+func (c *Client) handshakeWait() time.Duration {
+	if c.HandshakeWait > 0 {
+		return c.HandshakeWait
+	}
+	return defaultHandshakeWait
+}
+
+func (c *Client) capabilityWithin(client *imapclient.Client) (goimap.CapSet, bool) {
+	command := client.Capability()
+	result := make(chan goimap.CapSet, 1)
+	go func() {
+		caps, err := command.Wait()
+		if err != nil {
+			result <- nil
+			return
+		}
+		result <- caps
+	}()
+	timer := time.NewTimer(c.handshakeWait())
+	defer timer.Stop()
+	select {
+	case caps := <-result:
+		return caps, caps != nil
+	case <-timer.C:
+		return nil, false
+	}
+}
+
+func (c *Client) sendIDWithin(client *imapclient.Client) {
+	command := client.ID(&goimap.IDData{Name: imapClientIDName, Version: imapClientIDVersion})
+	done := make(chan struct{}, 1)
+	go func() {
+		_, _ = command.Wait()
+		done <- struct{}{}
+	}()
+	timer := time.NewTimer(c.handshakeWait())
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		// 兼容性握手超时也继续；真正的连接故障会由后续 SELECT 暴露。
+	}
+}
+
+func openInboxError(err error) error {
+	if isUnsafeLoginError(err) {
+		// 不把服务器原文带进错误，避免回显用户名或邮箱信息。
+		return fmt.Errorf("%w: open INBOX", mailsync.ErrMailboxUnsafeLogin)
+	}
+	return fmt.Errorf("%w: open INBOX: %v", mailsync.ErrUnreachable, err)
+}
+
+func isUnsafeLoginError(err error) bool {
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "unsafe login") || strings.Contains(text, "kefu@188.com")
 }
 
 func isTimeout(err error) bool {

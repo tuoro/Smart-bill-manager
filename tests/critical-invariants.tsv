@@ -259,6 +259,12 @@ chat-intake-tenant-pin	连接归属的工作区与发送者绑定的工作区不
 provider-edit-resets-capability	编辑连接参数后库里的配置必须回到待检测、停用、版本递增；留空密钥沿用旧密钥而不是清空；跨工作区 404	./internal/transport/httpapi	TestProviderUpdateResetsDetectionKeepsKeyAndIsTenantScoped
 email-source-ownership-and-connector	邮箱按成员归属：别人看不到、动不了；密码错检测失败且不能启用；换密码重置；同步把附件送进识别队列且游标不重复；软删除后列表消失、单据保留、可重新登记	./internal/transport/httpapi	TestEmailSourceConnectorLifecycleAndOwnership
 imap-incremental-cursor	首次接入只回溯 30 天，之后按 UID 增量；处理失败时游标停在失败之前；一轮受 limit 限制	./internal/adapters/imap	TestFetchNewLooksBackThenContinuesByUID
+imap-id-after-login	登录后显式获取 CAPABILITY，仅在声明 ID 时于 EXAMINE 前发送；网易式无 ID 拒绝收件箱时 Probe 与 FetchNew 均成功，ID 仅含 name/version	./internal/adapters/imap	TestProbeAndFetchNewSendIDAfterLogin
+imap-id-optional	服务器未声明 ID 时不发送 ID，连接与收件箱打开正常	./internal/adapters/imap	TestProbeSkipsIDWhenNotAdvertised
+imap-id-failure-nonfatal	ID 返回 BAD/NO 时客户端不中止，继续尝试 EXAMINE	./internal/adapters/imap	TestIDFailureDoesNotAffectSelect
+imap-id-timeout-nonfatal	ID 不回复时最多等待固定握手时间后继续 EXAMINE	./internal/adapters/imap	TestIDTimeoutDoesNotBlockSelect
+imap-unsafe-login-user-message	Unsafe Login 的用户提示说明 IMAP/授权码并给出重试/服务商路径	./internal/application/mailsync	TestSafeMessageExplainsUnsafeLogin
+imap-unsafe-login-safe-message	Unsafe Login 的收件箱失败映射为安全 sentinel，不携带服务器原文	./internal/adapters/imap	TestUnsafeLoginSelectErrorStaysSafe
 trip-link-attribution	已确认关联的支付与发票互相跟随行程归属；关联指向不同行程即冲突留人工；「保持无归属」优先且恢复自动后重新跟随；解除关联不影响无关单据	./internal/application/reviews	TestLinkedPaymentAndInvoiceFollowEachOthersTrip
 trip-link-drift-reconcile	规则上线前写下的归属在启动时用同一套规则对齐；已一致时不写入；人工「保持无归属」不被回填带走	./internal/application/reviews	TestStartupReconcilesTripLinkDriftLeftByEarlierVersions
 chat-connector-secret-reuse-and-delete	只改名称或 AppKey 时 AppSecret 可留空并沿用已存的那把（探测拿到的仍是原密钥）；删除移除整条凭据含密文，重复删除为 404	./internal/application/chatconnectors	TestUpdateKeepsStoredSecretAndDeleteRemovesConnector

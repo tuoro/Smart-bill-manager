@@ -38,6 +38,7 @@ import (
 	"github.com/tuoro/smart-bill-manager/apps/api/internal/application/providers"
 	"github.com/tuoro/smart-bill-manager/apps/api/internal/application/reimbursements"
 	"github.com/tuoro/smart-bill-manager/apps/api/internal/application/reviews"
+	"github.com/tuoro/smart-bill-manager/apps/api/internal/application/startup"
 	"github.com/tuoro/smart-bill-manager/apps/api/internal/application/trips"
 	"github.com/tuoro/smart-bill-manager/apps/api/internal/transport/httpapi"
 )
@@ -86,11 +87,22 @@ func main() {
 func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	// 数据库未配置时先只提供首启配置服务；写入成功后再按常规路径完整启动。
+	return runWith(ctx, logger, loadConfig, runDatabaseSetup, runApplication)
+}
+
+// runWith 把启动分支抽成可测试的组合入口：数据库未配置时只进入 setup 服务，
+// setup 完成后继续循环；配置就绪后才进入 runApplication（原件一致性守卫所在）。
+func runWith(
+	ctx context.Context,
+	logger *slog.Logger,
+	load func() (config, error),
+	setup func(context.Context, *slog.Logger) error,
+	application func(context.Context, config, *slog.Logger) error,
+) error {
 	for {
-		config, err := loadConfig()
+		configuration, err := load()
 		if errors.Is(err, postgresqladapter.ErrConnectionSettingsAbsent) {
-			if err := runDatabaseSetup(ctx, logger); err != nil {
+			if err := setup(ctx, logger); err != nil {
 				return err
 			}
 			if ctx.Err() != nil {
@@ -101,7 +113,7 @@ func run(logger *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		return runApplication(ctx, config, logger)
+		return application(ctx, configuration, logger)
 	}
 }
 
@@ -167,6 +179,11 @@ func runApplication(ctx context.Context, config config, logger *slog.Logger) err
 	}
 	objects, err := localstorage.New(config.objectsPath)
 	if err != nil {
+		return err
+	}
+	// 首启 setup 模式在 run 里提前分支，不会走到这里；正常启动必须在开始服务前
+	// 确认数据库里的原件引用和当前 objects 目录对得上。
+	if err := startup.VerifyObjectStorage(ctx, store, objects, logger, config.objectsPath); err != nil {
 		return err
 	}
 	if err := objects.InitializeExportSpool(); err != nil {

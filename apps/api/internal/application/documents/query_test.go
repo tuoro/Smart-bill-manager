@@ -56,6 +56,9 @@ func (s queryObjectStore) Open(context.Context, string) (io.ReadCloser, error) {
 	}
 	return io.NopCloser(bytes.NewBufferString("document")), nil
 }
+func (queryObjectStore) Exists(context.Context, string) (bool, error) {
+	return false, errors.New("unused")
+}
 func (queryObjectStore) Delete(context.Context, string) error { return errors.New("unused") }
 
 func TestQueryServiceAuthorizationAndReviewSourceBoundary(t *testing.T) {

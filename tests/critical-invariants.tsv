@@ -310,3 +310,4 @@ provider-detection-diagnostics	不受信任的 TLS 证书经真实握手报为�
 provider-thinking-mode	检测请求只发配置选中的那一种关闭推理参数，两种写法绝不混发，provider_default 都不发	./internal/adapters/openaicompatible	TestDetectorSendsOnlyTheConfiguredThinkingParameter
 provider-thinking-mode	识别请求与检测同一口径，三种设置的请求哈希各不相同	./internal/adapters/openaicompatible	TestBillExtractionSendsOnlyTheConfiguredThinkingParameter
 provider-thinking-mode	HTTP 省略为 provider_default、未知值拒收；改推理后检测归零、指纹变化并落库	./internal/transport/httpapi	TestProviderThinkingModeIsExplicitAndResetsDetection
+startup-object-storage-guard	有原件引用但抽样全部缺失时以 objects_directory_mismatch 拒绝启动，错误不含存储键、文件名或租户	./internal/application/startup	TestVerifyObjectStorageRejectsWhenEverySampleIsMissing

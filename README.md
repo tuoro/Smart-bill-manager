@@ -138,6 +138,8 @@ PostgreSQL 数据在它自己的容器卷里。首次启动时若未挂载主密
 
 备份必须同时覆盖数据库、对象文件和主密钥，且按[备份与恢复说明](docs/backup-restore.md)生成认证备份包。把卷或数据目录整个复制不构成可恢复的备份。
 
+从 v0.7.0 及更早版本升级、且按本文只挂载 `sbm-data:/var/lib/sbm` 的部署，请先按[「原件目录迁移」](docs/deployment.md#原件目录迁移)把旧匿名卷里的原件迁入 `sbm-data`；否则新版本会以 `objects_directory_mismatch` 拒绝启动。
+
 Clean Slate 只表示不读取旧架构和 SQLite 数据。从当前新架构开始，后续版本默认保留数据，并通过版本化 PostgreSQL Schema migration 升级数据库结构；不会要求用户每次更新都清空数据库。
 
 ## 主要能力

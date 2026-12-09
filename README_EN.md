@@ -138,6 +138,8 @@ PostgreSQL keeps its data in its own container volume. On first start, if no mas
 
 A backup must cover the database, the object files, and the master key, and must be produced as an authenticated backup package (see [backup and restore](docs/backup-restore.md)). Copying the volume or data directory is not a restorable backup.
 
+If you are upgrading a deployment that used v0.7.0 or earlier with only `sbm-data:/var/lib/sbm` mounted, first follow [the objects migration section](docs/deployment.md#原件目录迁移) to copy the old anonymous volume into `sbm-data`; otherwise the new version refuses to start with `objects_directory_mismatch`.
+
 Clean Slate only means that no legacy schema or SQLite data is read. From this architecture onward, releases keep existing data and upgrade the database through versioned PostgreSQL schema migrations; you are not asked to wipe the database on every update.
 
 ## Main capabilities

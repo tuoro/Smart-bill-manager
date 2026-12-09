@@ -58,8 +58,10 @@ email-source-input-boundary	显示名、纯邮箱、主机、端口和强制 TLS
 email-mime-safe-projection	只读取受限安全头和具名或 attachment 附件，不执行或投影 HTML 正文与远端资源	./internal/adapters/emailmime	TestParserExtractsOnlySafeHeadersAndAttachments
 email-mime-structural-limit	非法 MIME、深度 11 和附件 51 全量阻断且不留下部分附件	./internal/adapters/emailmime	TestParserBlocksInvalidAndBoundedMIMEWithoutPartialAttachments
 email-mime-exact-limit	附件 50 项边界完整接受，第 201 个 MIME part 显式阻断且不截断	./internal/adapters/emailmime	TestParserAcceptsFiftyAttachmentsAndBlocksPartTwoHundredOne
+email-mime-charset-decoding	GBK/GB2312/GB18030/Big5 等编码词、RFC 2231 filename*/name*（含续行）与未编码 8 位字节解码后仍经 NFKC/长度/控制字符清洗；未知字符集保持原样且不拦截	./internal/adapters/emailmime	TestParserDecodesNonUTF8Headers
 email-archive-lifecycle	混合附件逐项隔离、精确 Document 复用、不可变归档与安全审计不绕过 AI/Claim/Fact 审核链	./internal/application/emails	TestEmailArchiveLifecyclePreservesSourceAndDocumentBoundaries
 email-archive-generic-binary-mime	泛型二进制声明按安全文件名扩展名推断有效类型；推断值仍受签名/扩展名/页数校验，显式非泛型与签名不符不改判	./internal/application/emails	TestEmailArchiveInfersGenericBinaryMIMEByExtension
+email-archive-charset-decoding	RFC 2231 GBK 附件名在归档链路解码为中文，并生成 Document 与 queued 的 document_process Job	./internal/application/emails	TestEmailArchiveDecodesRFC2231GBKAttachmentName
 email-archive-idempotency	稳定游标、blocked 原文归档和并发同键请求只形成一封不可变消息	./internal/application/emails	TestEmailArchivePaginationConcurrencyAndBlockedMessages
 email-archive-compensation	数据库或对象提交失败补偿消息、附件、新 Document/Job、审计、来源状态和全部对象	./internal/application/emails	TestEmailArchiveCompensatesDatabaseAndObjectFailures
 email-archive-object-ownership	删除邮件来源 Document 只断开链接，邮件拥有的附件对象与下载能力保持不变	./internal/application/emails	TestEmailArchiveLifecyclePreservesSourceAndDocumentBoundaries

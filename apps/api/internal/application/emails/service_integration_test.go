@@ -380,6 +380,75 @@ func TestEmailArchiveInfersGenericBinaryMIMEByExtension(t *testing.T) {
 	}
 }
 
+func TestEmailArchiveDecodesRFC2231GBKAttachmentName(t *testing.T) {
+	pdfInfo := filepath.Join(t.TempDir(), "pdfinfo")
+	if err := os.WriteFile(pdfInfo, []byte("#!/bin/sh\nprintf 'Pages: 1\\nEncrypted: no\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newEmailIntegrationFixtureWithPDFInfo(t, pdfInfo)
+	source := fixture.registerSource(t, "email-source-rfc2231-gbk")
+	raw := []byte(strings.Join([]string{
+		"From: sender@example.invalid",
+		"To: finance@example.invalid",
+		"Subject: =?GBK?B?tefX07eixrE=?=",
+		"Content-Type: multipart/mixed; boundary=gbk",
+		"",
+		"--gbk",
+		"Content-Type: application/pdf",
+		"Content-Disposition: attachment; filename*=GBK''%B5%E7%D7%D3%B7%A2%C6%B1.pdf",
+		"Content-Transfer-Encoding: base64",
+		"",
+		base64.StdEncoding.EncodeToString([]byte("%PDF-1.7\nsynthetic gbk pdf\n")),
+		"--gbk--",
+		"",
+	}, "\r\n"))
+	result, err := fixture.service.Archive(context.Background(), ArchiveInput{
+		TenantID: fixture.tenant.TenantID, EmailSourceID: source.ID,
+		ExternalMessageKey: strings.Repeat("d", 64), ReceivedAt: fixture.now,
+		Raw: bytes.NewReader(raw), RequestID: "rfc2231-gbk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Attachments) != 1 {
+		t.Fatalf("attachments = %#v", result.Attachments)
+	}
+	attachment := result.Attachments[0]
+	if attachment.OriginalName != "电子发票.pdf" || attachment.ProcessingStatus != domain.EmailAttachmentQueued ||
+		attachment.DocumentID == "" || attachment.JobID == "" {
+		t.Fatalf("decoded attachment = %#v", attachment)
+	}
+	var name, declared, detected string
+	if err := fixture.store.DB().QueryRow(`
+		SELECT original_name, declared_mime, detected_mime FROM documents
+		WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, attachment.DocumentID).Scan(&name, &declared, &detected); err != nil {
+		t.Fatal(err)
+	}
+	if name != "电子发票.pdf" || declared != "application/pdf" || detected != "application/pdf" {
+		t.Fatalf("document = %q declared=%q detected=%q", name, declared, detected)
+	}
+	var kind, status, jobDocumentID string
+	if err := fixture.store.DB().QueryRow(`
+		SELECT kind, status, document_id FROM processing_jobs
+		WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, attachment.JobID).Scan(&kind, &status, &jobDocumentID); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "document_process" || status != "queued" || jobDocumentID != attachment.DocumentID {
+		t.Fatalf("job kind=%q status=%q document=%q", kind, status, jobDocumentID)
+	}
+	var subject string
+	if err := fixture.store.DB().QueryRow(`
+		SELECT subject FROM email_messages WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&subject); err != nil {
+		t.Fatal(err)
+	}
+	if subject != "电子发票" {
+		t.Fatalf("message subject = %q", subject)
+	}
+}
+
 func TestEmailArchivePaginationConcurrencyAndBlockedMessages(t *testing.T) {
 	fixture := newEmailIntegrationFixture(t)
 	source := fixture.registerSource(t, "email-source-pagination")

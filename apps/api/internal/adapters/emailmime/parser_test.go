@@ -3,8 +3,17 @@ package emailmime
 import (
 	"encoding/base64"
 	"fmt"
+	"mime"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/korean"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
 
 	"github.com/tuoro/smart-bill-manager/apps/api/internal/domain"
 )
@@ -117,4 +126,246 @@ func TestParserAcceptsFiftyAttachmentsAndBlocksPartTwoHundredOne(t *testing.T) {
 	if blocked.BlockedCode != "email_mime_part_limit_exceeded" || len(blocked.Attachments) != 0 {
 		t.Fatalf("part 201 = %#v", blocked)
 	}
+}
+
+func encodeHeaderText(t *testing.T, characterEncoding encoding.Encoding, value string) []byte {
+	t.Helper()
+	encoded, err := characterEncoding.NewEncoder().Bytes([]byte(value))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+func headerWord(label string, data []byte, quotedPrintable bool) string {
+	if quotedPrintable {
+		return mime.QEncoding.Encode(label, string(data))
+	}
+	return mime.BEncoding.Encode(label, string(data))
+}
+
+func percentEncodeHeaderBytes(data []byte) string {
+	var builder strings.Builder
+	for _, character := range data {
+		fmt.Fprintf(&builder, "%%%02X", character)
+	}
+	return builder.String()
+}
+
+func parseSyntheticSubject(t *testing.T, subject string) string {
+	t.Helper()
+	result := (Parser{}).Parse([]byte(strings.Join([]string{
+		"From: sender@example.invalid",
+		"To: archive@example.invalid",
+		"Subject: " + subject,
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"synthetic body",
+	}, "\r\n")))
+	if result.BlockedCode != "" {
+		t.Fatalf("subject %q blocked: %s", subject, result.BlockedCode)
+	}
+	return result.Subject
+}
+
+func parseSyntheticAttachmentName(t *testing.T, contentType, disposition string) string {
+	t.Helper()
+	lines := []string{
+		"From: sender@example.invalid",
+		"Content-Type: " + contentType,
+	}
+	if disposition != "" {
+		lines = append(lines, "Content-Disposition: "+disposition)
+	}
+	lines = append(lines, "", "synthetic body")
+	result := (Parser{}).Parse([]byte(strings.Join(lines, "\r\n")))
+	if result.BlockedCode != "" {
+		t.Fatalf("attachment blocked: %s", result.BlockedCode)
+	}
+	if len(result.Attachments) != 1 {
+		t.Fatalf("attachments = %d, want 1", len(result.Attachments))
+	}
+	return result.Attachments[0].Name
+}
+
+func TestParserDecodesNonUTF8Headers(t *testing.T) {
+	t.Parallel()
+	t.Run("encoded words", func(t *testing.T) {
+		cases := []struct {
+			name              string
+			label             string
+			text              string
+			characterEncoding encoding.Encoding
+			quotedPrintable   bool
+		}{
+			{name: "gbk-b", label: "GBK", text: "电子发票", characterEncoding: simplifiedchinese.GBK},
+			{name: "gbk-q", label: "GBK", text: "电子发票", characterEncoding: simplifiedchinese.GBK, quotedPrintable: true},
+			{name: "gb2312", label: "gb2312", text: "电子发票", characterEncoding: simplifiedchinese.GBK},
+			{name: "gb18030", label: "gb18030", text: "电子发票", characterEncoding: simplifiedchinese.GB18030},
+			{name: "big5", label: "big5", text: "發票", characterEncoding: traditionalchinese.Big5},
+			{name: "shift-jis", label: "shift_jis", text: "請求書", characterEncoding: japanese.ShiftJIS},
+			{name: "euc-kr", label: "euc-kr", text: "영수증", characterEncoding: korean.EUCKR},
+			{name: "iso-2022-jp", label: "iso-2022-jp", text: "請求書", characterEncoding: japanese.ISO2022JP},
+			{name: "windows-1252", label: "windows-1252", text: "Café €", characterEncoding: charmap.Windows1252},
+			{name: "iso-8859-1", label: "ISO-8859-1", text: "Café", characterEncoding: charmap.ISO8859_1},
+			{name: "utf-8", label: "UTF-8", text: "电子发票", characterEncoding: encoding.Nop},
+		}
+		for _, test := range cases {
+			t.Run(test.name, func(t *testing.T) {
+				data := encodeHeaderText(t, test.characterEncoding, test.text)
+				got := parseSyntheticSubject(t, headerWord(test.label, data, test.quotedPrintable))
+				if got != test.text {
+					t.Fatalf("decoded subject = %q, want %q", got, test.text)
+				}
+			})
+		}
+	})
+
+	t.Run("adjacent words with different charsets", func(t *testing.T) {
+		first := headerWord("GBK", encodeHeaderText(t, simplifiedchinese.GBK, "电子"), false)
+		second := headerWord("big5", encodeHeaderText(t, traditionalchinese.Big5, "發票"), false)
+		if got := parseSyntheticSubject(t, first+" "+second); got != "电子發票" {
+			t.Fatalf("adjacent decoded subject = %q", got)
+		}
+	})
+
+	t.Run("rfc2231 parameters", func(t *testing.T) {
+		gbkName := encodeHeaderText(t, simplifiedchinese.GBK, "电子发票.pdf")
+		encodedName := percentEncodeHeaderBytes(gbkName)
+		cases := []struct {
+			name        string
+			contentType string
+			disposition string
+			want        string
+		}{
+			{
+				name:        "single filename extended",
+				contentType: "application/pdf",
+				disposition: "attachment; filename*=GBK''" + encodedName,
+				want:        "电子发票.pdf",
+			},
+			{
+				name:        "extended continuation",
+				contentType: "application/pdf",
+				disposition: "attachment; filename*0*=GBK''" + percentEncodeHeaderBytes(gbkName[:3]) + "; filename*1*=" + percentEncodeHeaderBytes(gbkName[3:]),
+				want:        "电子发票.pdf",
+			},
+			{
+				name:        "plain continuation",
+				contentType: "application/pdf",
+				disposition: `attachment; filename*0="电子"; filename*1="发票.pdf"`,
+				want:        "电子发票.pdf",
+			},
+			{
+				name:        "content type name extended",
+				contentType: "application/pdf; name*=GBK''" + encodedName,
+				disposition: "attachment",
+				want:        "电子发票.pdf",
+			},
+			{
+				name:        "content type name continuation",
+				contentType: "application/pdf; name*0*=GBK''" + percentEncodeHeaderBytes(gbkName[:3]) + "; name*1*=" + percentEncodeHeaderBytes(gbkName[3:]),
+				disposition: "attachment",
+				want:        "电子发票.pdf",
+			},
+			{
+				name:        "uppercase filename extended",
+				contentType: "application/pdf",
+				disposition: "attachment; FILENAME*=GBK''" + encodedName,
+				want:        "电子发票.pdf",
+			},
+			{
+				name:        "utf8 extended stays standard-library",
+				contentType: "application/pdf",
+				disposition: "attachment; filename*=UTF-8''" + percentEncodeHeaderBytes([]byte("电子发票.pdf")),
+				want:        "电子发票.pdf",
+			},
+			{
+				name:        "latin1 extended",
+				contentType: "application/pdf",
+				disposition: "attachment; filename*=ISO-8859-1''caf%E9.pdf",
+				want:        "café.pdf",
+			},
+			{
+				// 0x80 在 Latin-1 中是 C1 控制符（随后被 safeHeader 剔除），在
+				// windows-1252 中却是欧元符号；用它可以区分两条映射。
+				name:        "latin1 differs from windows-1252",
+				contentType: "application/pdf",
+				disposition: "attachment; filename*=ISO-8859-1''caf%80.pdf",
+				want:        "caf.pdf",
+			},
+		}
+		for _, test := range cases {
+			t.Run(test.name, func(t *testing.T) {
+				if got := parseSyntheticAttachmentName(t, test.contentType, test.disposition); got != test.want {
+					t.Fatalf("decoded attachment name = %q, want %q", got, test.want)
+				}
+			})
+		}
+	})
+
+	t.Run("raw eight-bit fallback", func(t *testing.T) {
+		rawSubject := string(encodeHeaderText(t, simplifiedchinese.GBK, "电子发票"))
+		if utf8.ValidString(rawSubject) {
+			t.Fatal("synthetic raw subject unexpectedly valid UTF-8")
+		}
+		if got := parseSyntheticSubject(t, rawSubject); got != "电子发票" {
+			t.Fatalf("raw GBK subject = %q", got)
+		}
+		rawName := string(encodeHeaderText(t, simplifiedchinese.GBK, "电子发票.pdf"))
+		if utf8.ValidString(rawName) {
+			t.Fatal("synthetic raw filename unexpectedly valid UTF-8")
+		}
+		if got := parseSyntheticAttachmentName(t, "application/pdf", `attachment; filename="`+rawName+`"`); got != "电子发票.pdf" {
+			t.Fatalf("raw GBK filename = %q", got)
+		}
+		if got := parseSyntheticSubject(t, "电子发票"); got != "电子发票" {
+			t.Fatalf("valid UTF-8 subject changed: %q", got)
+		}
+	})
+
+	t.Run("unknown charset stays literal and does not block", func(t *testing.T) {
+		word := "=?X-UNKNOWN?B?" + base64.StdEncoding.EncodeToString([]byte("abc")) + "?="
+		if got := parseSyntheticSubject(t, word); got != word {
+			t.Fatalf("unknown charset subject = %q, want literal %q", got, word)
+		}
+		if got := parseSyntheticAttachmentName(t, `text/plain; name="`+word+`"`, "inline"); got != word {
+			t.Fatalf("unknown charset filename = %q, want literal %q", got, word)
+		}
+	})
+
+	t.Run("decoded control characters are stripped", func(t *testing.T) {
+		data := append(encodeHeaderText(t, simplifiedchinese.GBK, "发票"), '\n', 0x00)
+		data = append(data, encodeHeaderText(t, simplifiedchinese.GBK, "伪造")...)
+		if got := parseSyntheticSubject(t, headerWord("GBK", data, false)); got != "发票伪造" {
+			t.Fatalf("subject with decoded control characters = %q", got)
+		}
+		if got := parseSyntheticAttachmentName(t, "application/pdf", "attachment; filename*=GBK''"+percentEncodeHeaderBytes(data)+".pdf"); got != "发票伪造.pdf" {
+			t.Fatalf("filename with decoded control characters = %q", got)
+		}
+	})
+
+	t.Run("decoding failure stays literal and does not block", func(t *testing.T) {
+		word := "=?GBK?B?" + base64.StdEncoding.EncodeToString([]byte{0xff, 0xff}) + "?="
+		if got := parseSyntheticSubject(t, word); got != word {
+			t.Fatalf("failed decode subject = %q, want literal %q", got, word)
+		}
+	})
+
+	t.Run("length limit applies after decoding", func(t *testing.T) {
+		// 解码后 300 个字符未超上限，但原始 B 编码词本身远超 500 字符；若长度
+		// 在解码前测量，这个用例会被误判为空主题。
+		text := strings.Repeat("发", 300)
+		data := encodeHeaderText(t, simplifiedchinese.GBK, text)
+		if got := parseSyntheticSubject(t, headerWord("GBK", data, false)); got != text {
+			t.Fatalf("decoded length limit subject = %q", got)
+		}
+	})
+
+	t.Run("nfkc applies after decoding", func(t *testing.T) {
+		data := encodeHeaderText(t, simplifiedchinese.GBK, "ＡＢＣ")
+		if got := parseSyntheticSubject(t, headerWord("GBK", data, false)); got != "ABC" {
+			t.Fatalf("nfkc subject = %q", got)
+		}
+	})
 }

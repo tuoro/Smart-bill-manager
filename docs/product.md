@@ -110,7 +110,7 @@ Source -> Claim -> Fact
 1. 成员注册自己的邮箱来源；未填凭据或检测未通过时明确显示“待连接”，不把保存本地元数据伪装成外部连接成功；
 2. 连接器只把一封邮件的稳定不可逆外部键、接收时间和原始 RFC 822 字节提交给内部归档端口。该端口自 `v0.6.0` 起由真实 IMAP 拉取喂入，按 UID 增量推进、首次回看 30 天，游标只在消息成功入库后前移；本地验收仍使用纯合成输入；
 3. 系统不可变保存原始邮件与逐附件 Source，显示主题、发件人、时间和逐项安全状态，但不解析或渲染邮件正文；
-4. 合法 JPEG、PNG、WebP 或 PDF 附件复用现有 Document/ProcessingJob；精确重复链接已有 Document，其他附件只归档并说明原因；
+4. 合法 JPEG、PNG、WebP 或 PDF 附件复用现有 Document/ProcessingJob；正文内嵌资源（multipart/related + Content-ID）只归档不识别；精确重复链接已有 Document，其他附件只归档并说明原因；
 5. 用户从邮箱来源页进入已有 Document 的收件箱/审核链，后续 Fact 仍只能由 Claim 经过人工 Review 产生。
 
 ## M3 行程归属旅程

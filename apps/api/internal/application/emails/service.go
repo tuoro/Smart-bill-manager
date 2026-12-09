@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -429,7 +430,10 @@ func (s Service) prepareAttachment(
 	if draft.SafeReasonCode != "" {
 		return draft, object, nil
 	}
-	if !processableAttachmentMIME(draft.DeclaredMIME) {
+	// 有效 MIME 决定能否识别；附件记录仍保留邮件里的原始声明（审计如实），
+	// Document 用有效 MIME，因为 documents 表要求 declared_mime = detected_mime。
+	effectiveMIME := effectiveAttachmentMIME(draft.DeclaredMIME, name)
+	if effectiveMIME == "" {
 		draft.SafeReasonCode = "unsupported_attachment_type"
 		return draft, object, nil
 	}
@@ -437,7 +441,8 @@ func (s Service) prepareAttachment(
 		draft.SafeReasonCode = "attachment_too_large_for_processing"
 		return draft, object, nil
 	}
-	inspection, err := s.inspector.InspectStaged(ctx, staged, name, draft.DeclaredMIME)
+	// 推断只是把泛型声明换成候选类型，签名、扩展名和页数检查仍由 inspector 全量执行。
+	inspection, err := s.inspector.InspectStaged(ctx, staged, name, effectiveMIME)
 	if err != nil {
 		draft.SafeReasonCode = safeAttachmentInspectionCode(err)
 		return draft, object, nil
@@ -454,7 +459,7 @@ func (s Service) prepareAttachment(
 	draft.SafeReasonCode = ""
 	draft.Document = &ports.Document{
 		ID: documentID, TenantID: source.TenantID, StorageKey: draft.StorageKey,
-		OriginalName: name, DeclaredMIME: draft.DeclaredMIME, DetectedMIME: inspection.DetectedMIME,
+		OriginalName: name, DeclaredMIME: effectiveMIME, DetectedMIME: inspection.DetectedMIME,
 		SizeBytes: staged.Size, SHA256: staged.SHA256, PageCount: inspection.PageCount,
 		Status: "stored", IngestionKind: domain.DocumentIngestionEmail,
 		OriginalObjectOwner: domain.DocumentObjectOwnerEmail,
@@ -517,6 +522,42 @@ func processableAttachmentMIME(value string) bool {
 	default:
 		return false
 	}
+}
+
+// genericBinaryAttachmentMIMEs 是邮件里的“泛型二进制”声明。国内开票平台常把 PDF
+// 声明成 application/octet-stream 一类；只有这些声明才允许按文件名扩展名推断有效
+// 类型，明确写出的具体类型（例如 text/plain、application/zip）不改判。
+var genericBinaryAttachmentMIMEs = map[string]struct{}{
+	"application/octet-stream":   {},
+	"binary/octet-stream":        {},
+	"application/x-download":     {},
+	"application/download":       {},
+	"application/force-download": {},
+}
+
+// attachmentMIMEByExtension 只收录能进入识别链路的四种类型，与
+// processableAttachmentMIME 保持一致；扩展名比较不区分大小写。
+var attachmentMIMEByExtension = map[string]string{
+	".pdf":  "application/pdf",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".png":  "image/png",
+	".webp": "image/webp",
+}
+
+// effectiveAttachmentMIME 返回附件用于识别的有效 MIME：明确声明的受支持类型原样
+// 采用；泛型二进制按规范化后的安全文件名扩展名推断；其余返回空串表示不支持。
+// 推断结果仍要经过 inspector 的签名、扩展名和页数检查，这里不放宽内容校验。
+// 调用方必须先排除 SafeReasonCode 非空的附件：safeAttachmentMIME 会把非法声明回退
+// 成 application/octet-stream，在原因检查之前推断会把畸形声明误当成泛型声明。
+func effectiveAttachmentMIME(declaredMIME, safeName string) string {
+	if processableAttachmentMIME(declaredMIME) {
+		return declaredMIME
+	}
+	if _, generic := genericBinaryAttachmentMIMEs[declaredMIME]; !generic {
+		return ""
+	}
+	return attachmentMIMEByExtension[strings.ToLower(filepath.Ext(safeName))]
 }
 
 func safeAttachmentMIME(value string) (string, string) {

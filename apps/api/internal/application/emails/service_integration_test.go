@@ -6,8 +6,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -232,6 +235,151 @@ func TestEmailArchiveLifecyclePreservesSourceAndDocumentBoundaries(t *testing.T)
 	}
 }
 
+func TestEmailArchiveInfersGenericBinaryMIMEByExtension(t *testing.T) {
+	pdfInfo := filepath.Join(t.TempDir(), "pdfinfo")
+	if err := os.WriteFile(pdfInfo, []byte("#!/bin/sh\nprintf 'Pages: 1\\nEncrypted: no\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newEmailIntegrationFixtureWithPDFInfo(t, pdfInfo)
+	source := fixture.registerSource(t, "email-source-generic-binary")
+	png, err := base64.StdEncoding.DecodeString(syntheticOnePixelPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := syntheticAttachmentsEmail("泛型二进制附件", []syntheticEmailAttachment{
+		// 泛型声明 + 扩展名推断：两个 PDF 用不同内容，避免同租户 SHA-256 去重。
+		{name: "invoice.pdf", contentType: "application/octet-stream", content: []byte("%PDF-1.7\nsynthetic generic pdf\n")},
+		{name: "INVOICE.PDF", contentType: "application/octet-stream", content: []byte("%PDF-1.7\nsynthetic generic pdf uppercase\n")},
+		// 扩展名像 PDF 但签名不符：只能归档。
+		{name: "broken.pdf", contentType: "application/octet-stream", content: []byte("not a pdf")},
+		// 泛型声明但扩展名不在推断表里：不支持识别。
+		{name: "notes.txt", contentType: "application/octet-stream", content: []byte("synthetic note")},
+		// 明确声明不是泛型：即使文件名是 .pdf 也不改判。
+		{name: "declared.pdf", contentType: "text/plain", content: []byte("synthetic text")},
+		// 下载别名声明按扩展名推断成图片。
+		{name: "photo.jpg", contentType: "application/x-download", content: syntheticOnePixelJPEG(t)},
+		{name: "logo.png", contentType: "application/force-download", content: png},
+	})
+	result, err := fixture.service.Archive(context.Background(), ArchiveInput{
+		TenantID: fixture.tenant.TenantID, EmailSourceID: source.ID,
+		ExternalMessageKey: strings.Repeat("7", 64), ReceivedAt: fixture.now.Add(time.Hour),
+		Raw: bytes.NewReader(raw), RequestID: "archive-generic-binary",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != domain.EmailMessageArchived || len(result.Attachments) != 7 ||
+		len(result.CreatedDocumentIDs) != 4 || len(result.CreatedJobIDs) != 4 {
+		t.Fatalf("generic binary archive result = %#v", result)
+	}
+	for _, name := range []string{"invoice.pdf", "INVOICE.PDF", "photo.jpg", "logo.png"} {
+		attachment := findAttachmentByName(t, result.Attachments, name)
+		if attachment.ProcessingStatus != domain.EmailAttachmentQueued ||
+			attachment.DocumentID == "" || attachment.JobID == "" {
+			t.Fatalf("inferred attachment %q = %#v", name, attachment)
+		}
+	}
+	// 附件记录保留邮件里的原始声明，审计不因推断而失真。
+	if attachment := findAttachmentByName(t, result.Attachments, "invoice.pdf"); attachment.DeclaredMIME != "application/octet-stream" {
+		t.Fatalf("attachment declared MIME was rewritten: %#v", attachment)
+	}
+	broken := findAttachmentByName(t, result.Attachments, "broken.pdf")
+	if broken.ProcessingStatus != domain.EmailAttachmentArchivedOnly || broken.SafeReasonCode != "document_signature_mismatch" {
+		t.Fatalf("broken generic PDF = %#v", broken)
+	}
+	for _, name := range []string{"notes.txt", "declared.pdf"} {
+		attachment := findAttachmentByName(t, result.Attachments, name)
+		if attachment.ProcessingStatus != domain.EmailAttachmentArchivedOnly || attachment.SafeReasonCode != "unsupported_attachment_type" {
+			t.Fatalf("non-inferable attachment %q = %#v", name, attachment)
+		}
+	}
+
+	// 数据库里附件保存原始声明，Document 保存推断出的有效 MIME（declared=detected）。
+	rows, err := fixture.store.DB().Query(`
+		SELECT original_name, declared_mime, processing_status, COALESCE(safe_reason_code, '')
+		FROM email_attachments WHERE tenant_id = ? AND email_message_id = ?
+	`, fixture.tenant.TenantID, result.MessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	storedAttachments := map[string]struct{ mime, status, reason string }{}
+	for rows.Next() {
+		var name, declared, status, reason string
+		if err := rows.Scan(&name, &declared, &status, &reason); err != nil {
+			t.Fatal(err)
+		}
+		storedAttachments[name] = struct{ mime, status, reason string }{
+			mime: declared, status: status, reason: reason,
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for name, expected := range map[string]struct{ mime, status, reason string }{
+		"invoice.pdf":  {"application/octet-stream", "queued", ""},
+		"INVOICE.PDF":  {"application/octet-stream", "queued", ""},
+		"broken.pdf":   {"application/octet-stream", "archived_only", "document_signature_mismatch"},
+		"notes.txt":    {"application/octet-stream", "archived_only", "unsupported_attachment_type"},
+		"declared.pdf": {"text/plain", "archived_only", "unsupported_attachment_type"},
+		"photo.jpg":    {"application/x-download", "queued", ""},
+		"logo.png":     {"application/force-download", "queued", ""},
+	} {
+		if storedAttachments[name] != expected {
+			t.Fatalf("stored attachment %q = %#v, want %#v", name, storedAttachments[name], expected)
+		}
+	}
+
+	documentRows, err := fixture.store.DB().Query(`
+		SELECT original_name, declared_mime, detected_mime
+		FROM documents WHERE tenant_id = ?
+	`, fixture.tenant.TenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer documentRows.Close()
+	storedDocuments := map[string]string{}
+	for documentRows.Next() {
+		var name, declared, detected string
+		if err := documentRows.Scan(&name, &declared, &detected); err != nil {
+			t.Fatal(err)
+		}
+		if declared != detected {
+			t.Fatalf("document MIME columns diverged: %s declared=%q detected=%q", name, declared, detected)
+		}
+		storedDocuments[name] = declared
+	}
+	if err := documentRows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(storedDocuments) != 4 {
+		t.Fatalf("stored documents = %d, want 4", len(storedDocuments))
+	}
+	for name, expected := range map[string]string{
+		"invoice.pdf": "application/pdf",
+		"INVOICE.PDF": "application/pdf",
+		"photo.jpg":   "image/jpeg",
+		"logo.png":    "image/png",
+	} {
+		if storedDocuments[name] != expected {
+			t.Fatalf("stored document %q MIME = %q, want %q", name, storedDocuments[name], expected)
+		}
+	}
+	// 队列附件必须同时链到同一租户下的 Document 和 queued 的 document_process Job。
+	var linkedJobs int
+	if err := fixture.store.DB().QueryRow(`
+		SELECT count(*)
+		FROM email_attachments a
+		JOIN documents d ON d.tenant_id = a.tenant_id AND d.id = a.document_id
+		JOIN processing_jobs j ON j.tenant_id = d.tenant_id AND j.document_id = d.id
+		WHERE a.tenant_id = ? AND a.email_message_id = ?
+			AND a.processing_status = 'queued'
+			AND j.kind = 'document_process' AND j.status = 'queued'
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&linkedJobs); err != nil || linkedJobs != 4 {
+		t.Fatalf("linked queued attachments/documents/jobs = %d, error=%v", linkedJobs, err)
+	}
+}
+
 func TestEmailArchivePaginationConcurrencyAndBlockedMessages(t *testing.T) {
 	fixture := newEmailIntegrationFixture(t)
 	source := fixture.registerSource(t, "email-source-pagination")
@@ -387,6 +535,13 @@ type emailIntegrationFixture struct {
 
 func newEmailIntegrationFixture(t *testing.T) emailIntegrationFixture {
 	t.Helper()
+	return newEmailIntegrationFixtureWithPDFInfo(t, "/bin/false")
+}
+
+// newEmailIntegrationFixtureWithPDFInfo 让需要走完 PDF 检查的用例注入最小 pdfinfo
+// 替身；其余用例继续用 /bin/false，保证测试不依赖宿主机 Poppler。
+func newEmailIntegrationFixtureWithPDFInfo(t *testing.T, pdfInfoPath string) emailIntegrationFixture {
+	t.Helper()
 	root := t.TempDir()
 	store := postgresqltest.Open(t)
 	now := time.Date(2026, 8, 31, 8, 0, 0, 0, time.UTC)
@@ -403,7 +558,7 @@ func newEmailIntegrationFixture(t *testing.T) emailIntegrationFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inspector, err := localstorage.NewInspector(objects, "/bin/false")
+	inspector, err := localstorage.NewInspector(objects, pdfInfoPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,6 +629,43 @@ func syntheticMixedEmail(png []byte) []byte {
 		"--synthetic--",
 		"",
 	}, "\r\n"))
+}
+
+type syntheticEmailAttachment struct {
+	name        string
+	contentType string
+	content     []byte
+}
+
+func syntheticAttachmentsEmail(subject string, attachments []syntheticEmailAttachment) []byte {
+	lines := []string{
+		"From: sender@example.invalid",
+		"To: finance@example.invalid",
+		"Subject: " + subject,
+		"Content-Type: multipart/mixed; boundary=synthetic-attachments",
+		"",
+	}
+	for _, attachment := range attachments {
+		lines = append(lines,
+			"--synthetic-attachments",
+			"Content-Type: "+attachment.contentType+`; name="`+attachment.name+`"`,
+			`Content-Disposition: attachment; filename="`+attachment.name+`"`,
+			"Content-Transfer-Encoding: base64",
+			"",
+			base64.StdEncoding.EncodeToString(attachment.content),
+		)
+	}
+	lines = append(lines, "--synthetic-attachments--", "")
+	return []byte(strings.Join(lines, "\r\n"))
+}
+
+func syntheticOnePixelJPEG(t *testing.T) []byte {
+	t.Helper()
+	var content bytes.Buffer
+	if err := jpeg.Encode(&content, image.NewRGBA(image.Rect(0, 0, 1, 1)), &jpeg.Options{Quality: 70}); err != nil {
+		t.Fatal(err)
+	}
+	return content.Bytes()
 }
 
 func syntheticImageEmail(subject string, png []byte) []byte {

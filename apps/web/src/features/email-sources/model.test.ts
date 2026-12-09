@@ -32,6 +32,7 @@ describe('邮箱归档展示模型', () => {
     expect(attachmentReasonLabel('attachment_header_invalid')).toBe(
       '附件头部格式不合法，仅保留归档（可下载原始邮件）',
     )
+    expect(attachmentReasonLabel('inline_image')).toBe('正文内嵌图片或资源（如 logo），仅保留归档')
   })
 
   it('未知原因也只显示稳定安全文字', () => {

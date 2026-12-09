@@ -521,3 +521,229 @@ func TestParserDecodesNonUTF8Headers(t *testing.T) {
 		}
 	})
 }
+
+func syntheticMultipartDocument(parts ...string) string {
+	lines := []string{
+		"From: sender@example.invalid",
+		"To: archive@example.invalid",
+		"Subject: inline related",
+		"Date: Sun, 31 Aug 2026 10:20:30 +0800",
+		"Content-Type: multipart/mixed; boundary=outer",
+		"",
+	}
+	for _, part := range parts {
+		lines = append(lines, "--outer", part)
+	}
+	lines = append(lines, "--outer--", "")
+	return strings.Join(lines, "\r\n")
+}
+
+func syntheticRelatedContainer(parts ...string) string {
+	lines := []string{"Content-Type: multipart/related; boundary=related", ""}
+	for _, part := range parts {
+		lines = append(lines, "--related", part)
+	}
+	lines = append(lines, "--related--")
+	return strings.Join(lines, "\r\n")
+}
+
+func syntheticImagePart(name, disposition, contentID string, content []byte) string {
+	headers := []string{`Content-Type: image/png; name="` + name + `"`}
+	if disposition != "" {
+		headers = append(headers, "Content-Disposition: "+disposition)
+	}
+	if contentID != "" {
+		headers = append(headers, "Content-ID: "+contentID)
+	}
+	headers = append(headers, "Content-Transfer-Encoding: base64", "", base64.StdEncoding.EncodeToString(content))
+	return strings.Join(headers, "\r\n")
+}
+
+func TestParserMarksInlineRelatedResources(t *testing.T) {
+	t.Parallel()
+	png := []byte("synthetic-png")
+	pdf := []byte("%PDF-1.7\nsynthetic pdf\n")
+	pdfPart := strings.Join([]string{
+		`Content-Type: application/pdf; name="invoice.pdf"`,
+		`Content-Disposition: attachment; filename="invoice.pdf"`,
+		"Content-Transfer-Encoding: base64",
+		"",
+		base64.StdEncoding.EncodeToString(pdf),
+	}, "\r\n")
+
+	t.Run("related cid inline image keeps content and does not change sibling pdf", func(t *testing.T) {
+		t.Parallel()
+		raw := syntheticMultipartDocument(
+			syntheticRelatedContainer(syntheticImagePart("logo.png", `inline; filename="logo.png"`, "<logo>", png)),
+			pdfPart,
+		)
+		result := (Parser{}).Parse([]byte(raw))
+		if result.BlockedCode != "" || len(result.Attachments) != 2 {
+			t.Fatalf("result = %#v", result)
+		}
+		logo := result.Attachments[0]
+		if logo.SafeReasonCode != attachmentReasonInlineImage || !bytes.Equal(logo.Content, png) ||
+			logo.Name != "logo.png" || logo.Disposition != "inline" {
+			t.Fatalf("inline image = %#v", logo)
+		}
+		if result.Attachments[1].SafeReasonCode != "" || !bytes.Equal(result.Attachments[1].Content, pdf) {
+			t.Fatalf("pdf = %#v", result.Attachments[1])
+		}
+	})
+
+	t.Run("related cid without disposition is inline", func(t *testing.T) {
+		t.Parallel()
+		raw := syntheticMultipartDocument(syntheticRelatedContainer(syntheticImagePart("no-disposition.png", "", "<no-disposition>", png)))
+		result := (Parser{}).Parse([]byte(raw))
+		if result.BlockedCode != "" || len(result.Attachments) != 1 || result.Attachments[0].SafeReasonCode != attachmentReasonInlineImage {
+			t.Fatalf("result = %#v", result)
+		}
+	})
+
+	t.Run("top level related cid resource is inline", func(t *testing.T) {
+		t.Parallel()
+		raw := strings.Join([]string{
+			"From: sender@example.invalid",
+			"To: archive@example.invalid",
+			"Subject: top level related",
+			"Content-Type: multipart/related; boundary=toprelated",
+			"",
+			"--toprelated",
+			syntheticImagePart("logo.png", `inline; filename="logo.png"`, "<logo>", png),
+			"--toprelated--",
+			"",
+		}, "\r\n")
+		result := (Parser{}).Parse([]byte(raw))
+		if result.BlockedCode != "" || len(result.Attachments) != 1 || result.Attachments[0].SafeReasonCode != attachmentReasonInlineImage {
+			t.Fatalf("result = %#v", result)
+		}
+	})
+
+	t.Run("non-image related cid resource is inline", func(t *testing.T) {
+		t.Parallel()
+		css := []byte("body { color: red }")
+		cssPart := strings.Join([]string{
+			`Content-Type: text/css; name="style.css"`,
+			`Content-Disposition: inline; filename="style.css"`,
+			"Content-ID: <style>",
+			"Content-Transfer-Encoding: base64",
+			"",
+			base64.StdEncoding.EncodeToString(css),
+		}, "\r\n")
+		raw := syntheticMultipartDocument(syntheticRelatedContainer(cssPart))
+		result := (Parser{}).Parse([]byte(raw))
+		if result.BlockedCode != "" || len(result.Attachments) != 1 ||
+			result.Attachments[0].SafeReasonCode != attachmentReasonInlineImage || !bytes.Equal(result.Attachments[0].Content, css) {
+			t.Fatalf("result = %#v", result)
+		}
+	})
+
+	t.Run("decode failure wins over inline classification", func(t *testing.T) {
+		t.Parallel()
+		badPart := strings.Join([]string{
+			`Content-Type: image/png; name="bad.png"`,
+			`Content-Disposition: inline; filename="bad.png"`,
+			"Content-ID: <bad>",
+			"Content-Transfer-Encoding: base64",
+			"",
+			"!!!not-base64!!!",
+		}, "\r\n")
+		raw := syntheticMultipartDocument(syntheticRelatedContainer(badPart))
+		result := (Parser{}).Parse([]byte(raw))
+		if result.BlockedCode != "" || len(result.Attachments) != 1 ||
+			result.Attachments[0].SafeReasonCode != attachmentReasonDecodeFailed || len(result.Attachments[0].Content) != 0 {
+			t.Fatalf("result = %#v", result)
+		}
+	})
+
+	t.Run("related image without cid stays a normal attachment", func(t *testing.T) {
+		t.Parallel()
+		raw := syntheticMultipartDocument(syntheticRelatedContainer(syntheticImagePart("ticket.png", `inline; filename="ticket.png"`, "", png)))
+		result := (Parser{}).Parse([]byte(raw))
+		if result.BlockedCode != "" || len(result.Attachments) != 1 || result.Attachments[0].SafeReasonCode != "" {
+			t.Fatalf("result = %#v", result)
+		}
+	})
+
+	t.Run("related cid explicit attachment stays a normal attachment", func(t *testing.T) {
+		t.Parallel()
+		raw := syntheticMultipartDocument(syntheticRelatedContainer(syntheticImagePart("invoice.png", `attachment; filename="invoice.png"`, "<invoice>", png)))
+		result := (Parser{}).Parse([]byte(raw))
+		if result.BlockedCode != "" || len(result.Attachments) != 1 || result.Attachments[0].SafeReasonCode != "" {
+			t.Fatalf("result = %#v", result)
+		}
+	})
+
+	t.Run("mixed inline image stays a normal attachment", func(t *testing.T) {
+		t.Parallel()
+		raw := syntheticMultipartDocument(syntheticImagePart("ticket.png", `inline; filename="ticket.png"`, "", png))
+		result := (Parser{}).Parse([]byte(raw))
+		if result.BlockedCode != "" || len(result.Attachments) != 1 || result.Attachments[0].SafeReasonCode != "" {
+			t.Fatalf("result = %#v", result)
+		}
+	})
+
+	t.Run("mixed inline image with cid stays a normal attachment", func(t *testing.T) {
+		t.Parallel()
+		raw := syntheticMultipartDocument(syntheticImagePart("ticket.png", `inline; filename="ticket.png"`, "<orphan>", png))
+		result := (Parser{}).Parse([]byte(raw))
+		if result.BlockedCode != "" || len(result.Attachments) != 1 || result.Attachments[0].SafeReasonCode != "" {
+			t.Fatalf("result = %#v", result)
+		}
+	})
+
+	t.Run("direct parent related is inline under multipart alternative", func(t *testing.T) {
+		t.Parallel()
+		image := syntheticImagePart("nested.png", `inline; filename="nested.png"`, "<nested>", png)
+		alternative := strings.Join([]string{
+			"Content-Type: multipart/alternative; boundary=alternative",
+			"",
+			"--alternative",
+			syntheticRelatedContainer(image),
+			"--alternative--",
+		}, "\r\n")
+		raw := syntheticMultipartDocument(alternative)
+		result := (Parser{}).Parse([]byte(raw))
+		if result.BlockedCode != "" || len(result.Attachments) != 1 || result.Attachments[0].SafeReasonCode != attachmentReasonInlineImage {
+			t.Fatalf("result = %#v", result)
+		}
+	})
+
+	t.Run("related wrapper does not make alternative leaf inline", func(t *testing.T) {
+		t.Parallel()
+		image := syntheticImagePart("nested.png", `inline; filename="nested.png"`, "<nested>", png)
+		alternative := strings.Join([]string{
+			"Content-Type: multipart/alternative; boundary=altinner",
+			"",
+			"--altinner",
+			image,
+			"--altinner--",
+		}, "\r\n")
+		related := strings.Join([]string{
+			"Content-Type: multipart/related; boundary=relouter",
+			"",
+			"--relouter",
+			alternative,
+			"--relouter--",
+		}, "\r\n")
+		raw := syntheticMultipartDocument(related)
+		result := (Parser{}).Parse([]byte(raw))
+		if result.BlockedCode != "" || len(result.Attachments) != 1 || result.Attachments[0].SafeReasonCode != "" {
+			t.Fatalf("result = %#v", result)
+		}
+	})
+
+	t.Run("inline resources count toward attachment limit", func(t *testing.T) {
+		t.Parallel()
+		parts := make([]string, 0, domain.MaxEmailAttachments+1)
+		for index := 0; index <= domain.MaxEmailAttachments; index++ {
+			name := fmt.Sprintf("logo-%03d.png", index)
+			parts = append(parts, syntheticImagePart(name, `inline; filename="`+name+`"`, fmt.Sprintf("<logo-%03d>", index), png))
+		}
+		raw := syntheticMultipartDocument(syntheticRelatedContainer(parts...))
+		result := (Parser{}).Parse([]byte(raw))
+		if result.BlockedCode != "email_attachment_limit_exceeded" || len(result.Attachments) != 0 || result.Subject != "inline related" {
+			t.Fatalf("quota result = %#v", result)
+		}
+	})
+}

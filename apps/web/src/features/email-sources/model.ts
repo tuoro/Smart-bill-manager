@@ -45,6 +45,7 @@ const attachmentReasonLabels: Record<string, string> = {
   attachment_too_large_for_processing: '附件超过 20 MiB，仅保留归档',
   attachment_decode_failed: '附件编码损坏，仅保留归档（可下载原始邮件）',
   attachment_header_invalid: '附件头部格式不合法，仅保留归档（可下载原始邮件）',
+  inline_image: '正文内嵌图片或资源（如 logo），仅保留归档',
   invalid_attachment_name: '原文件名不安全，已使用安全替代名称',
   invalid_attachment_mime: '声明类型不合法，仅保留归档',
   document_signature_mismatch: '扩展名、声明类型和文件签名不一致',

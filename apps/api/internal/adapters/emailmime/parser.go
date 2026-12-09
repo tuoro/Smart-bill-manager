@@ -30,6 +30,7 @@ type Parser struct{}
 const (
 	attachmentReasonDecodeFailed  = "attachment_decode_failed"
 	attachmentReasonHeaderInvalid = "attachment_header_invalid"
+	attachmentReasonInlineImage   = "inline_image"
 
 	maxEncodedWordBytes = 1 << 20
 	maxRFC2231Segments  = 100
@@ -65,7 +66,7 @@ func (Parser) Parse(raw []byte) ports.ParsedEmail {
 		Attachments:   []ports.ParsedEmailAttachment{},
 	}
 	state := parseState{result: &result}
-	if err := state.walk(textproto.MIMEHeader(message.Header), message.Body, 1); err != nil {
+	if err := state.walk(textproto.MIMEHeader(message.Header), message.Body, 1, ""); err != nil {
 		// 结构性错误无法继续解析，整封仍 blocked；但已经安全解析出来的头要保留，
 		// 方便用户在列表里认出是哪封邮件。附件不保留，避免半封邮件被当成完整归档。
 		result.BlockedCode = parseErrorCode(err)
@@ -82,7 +83,7 @@ type parseState struct {
 	result      *ports.ParsedEmail
 }
 
-func (s *parseState) walk(header textproto.MIMEHeader, body io.Reader, depth int) error {
+func (s *parseState) walk(header textproto.MIMEHeader, body io.Reader, depth int, parentMediaType string) error {
 	if depth > domain.MaxEmailMIMEDepth {
 		return errMIMEDepth
 	}
@@ -118,13 +119,19 @@ func (s *parseState) walk(header textproto.MIMEHeader, body io.Reader, depth int
 			if partErr != nil {
 				return errMIMEInvalid
 			}
-			walkErr := s.walk(part.Header, part, depth+1)
+			walkErr := s.walk(part.Header, part, depth+1, mediaType)
 			_ = part.Close()
 			if walkErr != nil {
 				return walkErr
 			}
 		}
 	}
+	// 正文内嵌资源只看直接父容器：multipart/mixed 里 inline 的票据截图仍要
+	// 正常识别；只有 multipart/related 下带非空 Content-ID、且没有显式写成
+	// attachment 的叶子 part 才是 HTML 正文引用的资源。
+	inlineResource := parentMediaType == "multipart/related" &&
+		contentIDPresent(header.Get("Content-ID")) &&
+		!explicitAttachmentDisposition(header.Get("Content-Disposition"))
 	name, disposition, attachment, err := attachmentIdentity(header, parameters)
 	if err != nil {
 		return s.archiveLeafHeaderFailure(header, mediaType)
@@ -145,8 +152,21 @@ func (s *parseState) walk(header textproto.MIMEHeader, body io.Reader, depth int
 		s.appendAttachment(name, mediaType, disposition, attachmentReasonDecodeFailed, nil)
 		return nil
 	}
-	s.appendAttachment(name, mediaType, disposition, "", content)
+	reason := ""
+	if inlineResource {
+		reason = attachmentReasonInlineImage
+	}
+	s.appendAttachment(name, mediaType, disposition, reason, content)
 	return nil
+}
+
+func contentIDPresent(value string) bool {
+	return strings.Trim(strings.TrimSpace(value), "<>") != ""
+}
+
+func explicitAttachmentDisposition(value string) bool {
+	first, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(value)), ";")
+	return strings.TrimSpace(first) == "attachment"
 }
 
 func (s *parseState) reserveAttachment() error {
@@ -193,7 +213,7 @@ func looksLikeMultipart(value string) bool {
 // 当作附件归档，也不要让整封邮件因为一个坏 part 被拦下。
 func headerLooksLikeAttachment(header textproto.MIMEHeader) bool {
 	disposition := strings.TrimSpace(header.Get("Content-Disposition"))
-	if first, _, _ := strings.Cut(disposition, ";"); strings.EqualFold(strings.TrimSpace(first), "attachment") {
+	if explicitAttachmentDisposition(disposition) {
 		return true
 	}
 	for _, value := range []string{disposition, header.Get("Content-Type")} {

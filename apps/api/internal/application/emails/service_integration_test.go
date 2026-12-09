@@ -702,6 +702,88 @@ func TestEmailArchiveBlocksAttachmentLimitAndKeepsHeaders(t *testing.T) {
 	}
 }
 
+func TestEmailArchiveArchivesInlineRelatedResources(t *testing.T) {
+	pdfInfo := filepath.Join(t.TempDir(), "pdfinfo")
+	if err := os.WriteFile(pdfInfo, []byte("#!/bin/sh\nprintf 'Pages: 1\\nEncrypted: no\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newEmailIntegrationFixtureWithPDFInfo(t, pdfInfo)
+	source := fixture.registerSource(t, "email-source-inline-related")
+	logo, err := base64.StdEncoding.DecodeString(syntheticOnePixelPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodPDF := []byte("%PDF-1.7\nsynthetic inline sibling pdf\n")
+	relatedBody := strings.Join([]string{
+		"--related",
+		`Content-Type: image/png; name="logo.png"`,
+		`Content-Disposition: inline; filename="logo.png"`,
+		"Content-ID: <logo>",
+		"Content-Transfer-Encoding: base64",
+		"",
+		base64.StdEncoding.EncodeToString(logo),
+		"--related--",
+		"",
+	}, "\r\n")
+	raw := syntheticRawEmail("内嵌资源", []syntheticRawEmailPart{
+		{
+			headers: []string{"Content-Type: multipart/related; boundary=related"},
+			body:    relatedBody,
+		},
+		{
+			headers: []string{
+				`Content-Type: application/pdf; name="invoice.pdf"`,
+				`Content-Disposition: attachment; filename="invoice.pdf"`,
+				"Content-Transfer-Encoding: base64",
+			},
+			body: base64.StdEncoding.EncodeToString(goodPDF),
+		},
+	})
+	result, err := fixture.service.Archive(context.Background(), ArchiveInput{
+		TenantID: fixture.tenant.TenantID, EmailSourceID: source.ID,
+		ExternalMessageKey: strings.Repeat("7", 64), ReceivedAt: fixture.now,
+		Raw: bytes.NewReader(raw), RequestID: "inline-related",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != domain.EmailMessageArchived || len(result.Attachments) != 2 {
+		t.Fatalf("archive result = %#v", result)
+	}
+	inline := result.Attachments[0]
+	if inline.OriginalName != "logo.png" || inline.ProcessingStatus != domain.EmailAttachmentArchivedOnly ||
+		inline.SafeReasonCode != "inline_image" || inline.DocumentID != "" || inline.JobID != "" {
+		t.Fatalf("inline attachment = %#v", inline)
+	}
+	if pdf := result.Attachments[1]; pdf.ProcessingStatus != domain.EmailAttachmentQueued || pdf.SafeReasonCode != "" || pdf.DocumentID == "" || pdf.JobID == "" {
+		t.Fatalf("pdf attachment = %#v", pdf)
+	}
+	var inlineSize int64
+	var inlineStatus, inlineStorage, inlineDocument, inlineReason string
+	if err := fixture.store.DB().QueryRow(`
+		SELECT size_bytes, processing_status, COALESCE(storage_key, ''), COALESCE(document_id, ''), COALESCE(safe_reason_code, '')
+		FROM email_attachments WHERE tenant_id = ? AND email_message_id = ? AND part_index = 1
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&inlineSize, &inlineStatus, &inlineStorage, &inlineDocument, &inlineReason); err != nil {
+		t.Fatal(err)
+	}
+	if inlineSize != int64(len(logo)) || inlineStatus != "archived_only" || inlineStorage == "" || inlineDocument != "" || inlineReason != "inline_image" {
+		t.Fatalf("stored inline attachment = size=%d status=%q storage=%q document=%q reason=%q", inlineSize, inlineStatus, inlineStorage, inlineDocument, inlineReason)
+	}
+	var documents, jobs int
+	if err := fixture.store.DB().QueryRow(`
+		SELECT (SELECT count(*) FROM documents WHERE tenant_id = ?),
+		       (SELECT count(*) FROM processing_jobs WHERE tenant_id = ?)
+	`, fixture.tenant.TenantID, fixture.tenant.TenantID).Scan(&documents, &jobs); err != nil || documents != 1 || jobs != 1 {
+		t.Fatalf("documents=%d jobs=%d error=%v", documents, jobs, err)
+	}
+	var subject string
+	if err := fixture.store.DB().QueryRow(`
+		SELECT subject FROM email_messages WHERE tenant_id = ? AND id = ?
+	`, fixture.tenant.TenantID, result.MessageID).Scan(&subject); err != nil || subject != "内嵌资源" {
+		t.Fatalf("subject=%q error=%v", subject, err)
+	}
+}
+
 func TestEmailArchivePaginationConcurrencyAndBlockedMessages(t *testing.T) {
 	fixture := newEmailIntegrationFixture(t)
 	source := fixture.registerSource(t, "email-source-pagination")
